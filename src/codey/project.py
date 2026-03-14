@@ -1,4 +1,4 @@
-"""Core project model for Cody/Codey agent framework."""
+"""Core project model for the Codey agent framework."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,7 +60,7 @@ class CommunicationConfig:
 
 @dataclass(frozen=True)
 class AgentArchitecture:
-    """Canonical architecture for the Cody coder agent framework."""
+    """Canonical architecture for the Codey coder agent framework."""
 
     name: str
     mission: str
@@ -75,7 +75,7 @@ class AgentArchitecture:
 
 @dataclass(frozen=True)
 class RoadmapMilestone:
-    """Represents a planned milestone for the Cody framework."""
+    """Represents a planned milestone for the Codey framework."""
 
     phase: str
     focus: str
@@ -93,10 +93,10 @@ class PhaseStatus:
 
 
 def get_agent_architecture() -> AgentArchitecture:
-    """Return the architecture contract for Cody."""
+    """Return the architecture contract for Codey."""
 
     return AgentArchitecture(
-        name="Cody",
+        name="Codey",
         mission="A modular coder agent with TCP communication and sandboxed execution.",
         modular=True,
         intent_resolver=LLMConfig(
@@ -129,7 +129,7 @@ def get_agent_architecture() -> AgentArchitecture:
 
 
 def get_roadmap() -> tuple[RoadmapMilestone, ...]:
-    """Return the near-term roadmap for Cody."""
+    """Return the near-term roadmap for Codey."""
 
     return (
         RoadmapMilestone(
@@ -156,7 +156,7 @@ def get_roadmap() -> tuple[RoadmapMilestone, ...]:
             outcomes=(
                 "Expose roadmap-aligned status reporting in project documentation.",
                 "Define release readiness criteria for model fallback behavior.",
-                "Document production runbooks for Cody service operators.",
+                "Document production runbooks for Codey service operators.",
             ),
         ),
     )

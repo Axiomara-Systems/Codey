@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Run all unit tests for Codey/Cody
+# Run all unit tests for Codey
 
 set -e
 
 echo "========================================"
-echo "  Codey/Cody Unit Tests"
+echo "  Codey Unit Tests"
 echo "========================================"
 echo ""
 
-# Set PYTHONPATH
-export PYTHONPATH=/mnt/c/Users/ortlu/Codey/Codey-repo/Codey/src
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Run tests
-python3 -m unittest discover -s /mnt/c/Users/ortlu/Codey/Codey-repo/Codey/tests -v
+cd "$REPO_ROOT"
+pytest -q
 
 echo ""
 echo "========================================"

@@ -1,6 +1,11 @@
-# Codey/Cody - Modular Coding Assistant Framework
+# Codey - Modular Coding Assistant Framework
 
-**Codey** (also known as Cody) is a modular coding assistant framework with intelligent routing, sandboxed code execution, and multi-tier LLM fallback support.
+**Codey** is a modular coding assistant framework with intelligent routing, sandboxed code execution, and multi-tier LLM fallback support.
+
+Compatibility note:
+
+- The canonical product name is `Codey`.
+- The legacy `cody` Python package and console commands are still shipped for backward compatibility while the public docs and entrypoints move to `codey`.
 
 ## Features
 
@@ -23,7 +28,13 @@ User Request → Intent Resolver → Tool Execution (for math)
 
 ## Modules
 
-`src/cody/` contains:
+`src/codey/` contains the canonical public package surface:
+- `api_ui.py` - canonical web/API entrypoint
+- `tcp_server.py` - canonical TCP entrypoint
+- `project.py` - architecture definitions and roadmap metadata
+- compatibility wrappers for runtime modules still implemented under `cody`
+
+`src/cody/` contains the current runtime implementation:
 - `tcp_server.py` - NDJSON TCP server on port 8888
 - `api_ui.py` - FastAPI web UI with chat and sandbox endpoints
 - `sandbox.py` - Docker sandbox runner with security policies
@@ -31,9 +42,6 @@ User Request → Intent Resolver → Tool Execution (for math)
 - `memory.py` - Short-term and long-term memory storage
 - `config.py` - Runtime settings with environment variable support
 - `status.py` - Phase 1/2/3 status gates
-
-`src/codey/` contains:
-- `project.py` - Architecture definitions and roadmap metadata
 
 ## Environment Setup
 
@@ -61,20 +69,12 @@ export CODY_OLLAMA_FALLBACK_URL=http://your-ollama-host:11434
 export CODY_OLLAMA_INTENT_URL=http://your-ollama-host:11434
 ```
 
-### Set PYTHONPATH
-
-```bash
-export PYTHONPATH=src
-```
-
-For persistence, add to `~/.bashrc`.
-
 ## Running Codey
 
 ### Web UI (FastAPI)
 
 ```bash
-python -m cody.api_ui
+python -m codey.api_ui
 ```
 
 Access at `http://localhost:8000/`:
@@ -86,7 +86,7 @@ Access at `http://localhost:8000/`:
 ### TCP Server
 
 ```bash
-python -m cody.tcp_server
+python -m codey.tcp_server
 ```
 
 Connect via netcat or any TCP client to `localhost:8888`.
@@ -135,13 +135,13 @@ Responses:
 ### Run All Tests
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -v
+pytest -q
 ```
 
 ### Integration Test Script
 
 ```bash
-./test_cody.sh
+./run_tests.sh
 ```
 
 ### Test Coverage

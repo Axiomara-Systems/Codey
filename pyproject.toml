@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codey"
 version = "0.1.7"
-description = "A modular coder agent with TCP communication and sandboxed execution"
+description = "Codey, a modular coding assistant with TCP communication and sandboxed execution"
 readme = "README.md"
 requires-python = ">=3.12"
 license = {text = "MIT"}
@@ -32,6 +32,8 @@ dev = [
 ]
 
 [project.scripts]
+codey-tcp = "codey.tcp_server:main"
+codey-api = "codey.api_ui:main"
 cody-tcp = "cody.tcp_server:main"
 cody-api = "cody.api_ui:main"
 
@@ -50,3 +52,6 @@ python_version = "3.12"
 warn_return_any = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

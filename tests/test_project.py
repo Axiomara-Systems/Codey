@@ -13,7 +13,7 @@ class AgentArchitectureTests(unittest.TestCase):
     def test_architecture_is_modular_and_coder_focused(self):
         architecture = get_agent_architecture()
 
-        self.assertEqual(architecture.name, "Cody")
+        self.assertEqual(architecture.name, "Codey")
         self.assertTrue(architecture.modular)
         self.assertIn("coder agent", architecture.mission.lower())
 

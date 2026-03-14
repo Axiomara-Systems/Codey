@@ -1,37 +1,31 @@
 #!/usr/bin/env python
-"""Quick test runner script."""
-import sys
 import os
+import sys
 
-# Add src to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+ROOT = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 # Try imports
 print("Testing imports...")
 try:
-    from cody import api_ui, tcp_server, llm, config, memory, sandbox, status
-    print("  cody.* imports: OK")
-except Exception as e:
-    print(f"  cody.* imports: FAILED - {e}")
-
-try:
-    from codey import project
+    from codey import api_ui, tcp_server, llm, config, memory, sandbox, status
     print("  codey.* imports: OK")
 except Exception as e:
     print(f"  codey.* imports: FAILED - {e}")
 
+try:
+    from cody import api_ui as legacy_api_ui
+    print("  cody.* compatibility imports: OK")
+except Exception as e:
+    print(f"  cody.* compatibility imports: FAILED - {e}")
+
 # Run tests
 print("\nRunning tests...")
-import unittest
+import pytest
 
-loader = unittest.TestLoader()
-suite = loader.discover('tests', pattern='test_*.py')
-runner = unittest.TextTestRunner(verbosity=2)
-result = runner.run(suite)
+result_code = pytest.main(["-q"])
 
 # Summary
 print(f"\n{'='*60}")
-print(f"Tests run: {result.testsRun}")
-print(f"Failures: {len(result.failures)}")
-print(f"Errors: {len(result.errors)}")
-print(f"Success: {result.wasSuccessful()}")
+print(f"Success: {result_code == 0}")
+raise SystemExit(result_code)
