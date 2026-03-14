@@ -12,42 +12,42 @@ Use this section as the single resume point after each working session.
 
 - Bookmark date: March 14, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 1 - Identity, Packaging, and Fresh-Clone Reliability
+- Current slice: Slice 2 - Truthful Runtime Core
 - Slice status: Ready to start
-- Last green slice: none yet
+- Last green slice: Slice 1 - Identity, Packaging, and Fresh-Clone Reliability
 - Last yellow slice: none
 - Last red slice: none
 
 ### Current Reality
 
 - Codey is cloned at `/home/ortluk/ortluk-hub/Codey` on `main`.
-- Plain `python3 -m pytest -q` fails from a fresh checkout because imports are not resolved.
-- `PYTHONPATH=src python3 -m pytest -q` passes with `39 passed`.
+- Fresh-venv editable install and root `pytest -q` now work without manual `PYTHONPATH`.
+- Canonical public entrypoints now run under `python -m codey.api_ui` and `python -m codey.tcp_server`, while `cody` remains as a compatibility namespace.
 - The current Orty `codey` bot is a planning stub, not yet a real worker.
 
 ### Active Blockers
 
-- Packaging and import-path setup are not honest from a fresh clone.
-- `Codey` / `Cody` naming is split across repo, package, docs, and scripts.
-- Status reporting is ahead of real operational readiness.
+- Runtime health/status still overstates readiness because dependency checks and failure classification are too shallow.
+- Sandbox execution still reports `ok` for non-zero exits.
+- Provider unavailability and execution failure still need stronger structured reporting.
 
 ### Next Resume Action
 
-Start Slice 1 by making fresh-clone setup truthful:
+Start Slice 2 by making runtime behavior truthful:
 
-1. choose canonical package/product naming
-2. make editable install and root `pytest` work cleanly
-3. align README and run commands
-4. verify with a fresh virtual environment
+1. treat non-zero sandbox exits as failures
+2. add structured provider failure outcomes
+3. add startup dependency checks for Docker, provider reachability, and writable paths
+4. make health/status reflect real runtime state
 
 ### Gate To Clear Before Advancing
 
-Slice 1 is not green until all of the following are true:
+Slice 2 is not green until all of the following are true:
 
-- `pip install -e ".[dev]"` works in a fresh venv
-- `pytest -q` works from repo root
-- the documented startup command works exactly as written
-- README setup instructions match reality
+- non-zero sandbox exits are not reported as success
+- health/status surfaces degraded dependency state honestly
+- provider failures are classified explicitly
+- tests cover timeout, unavailable dependency, and execution-failure paths
 
 ### Session Update Rule
 
@@ -62,6 +62,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-14: Slice 1 completed on `codex/slice1-packaging-reliability`; fresh-venv editable install, root `pytest`, and canonical `codey` startup entrypoints are now working.
 - 2026-03-14: Initial Codey review completed, first roadmap written, slice workflow added, and Slice 1 chosen as the starting point.
 
 ## Date
