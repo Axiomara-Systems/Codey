@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch, MagicMock
 
-from cody.sandbox import DockerPolicy, run_python_in_docker
+from cody.sandbox import DockerCommandResolution, DockerPolicy, run_python_in_docker
 
 
 class DockerPolicyTests(unittest.TestCase):
@@ -34,8 +34,16 @@ class DockerPolicyTests(unittest.TestCase):
 
 
 class RunPythonInDockerTests(unittest.TestCase):
+    @patch('cody.sandbox.resolve_docker_command')
     @patch('cody.sandbox.subprocess.run')
-    def test_run_python_in_docker_returns_output(self, mock_run):
+    def test_run_python_in_docker_returns_output(self, mock_run, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=True,
+            command_prefix=("docker",),
+            source="host",
+            status="success",
+            version="27.0.1",
+        )
         mock_run.return_value = MagicMock(
             stdout="hello\n",
             stderr="",
@@ -47,10 +55,19 @@ class RunPythonInDockerTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["stdout"], "hello\n")
         self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["docker_source"], "host")
 
+    @patch('cody.sandbox.resolve_docker_command')
     @patch('cody.sandbox.subprocess.run')
-    def test_run_python_in_docker_handles_timeout(self, mock_run):
+    def test_run_python_in_docker_handles_timeout(self, mock_run, mock_resolve_docker):
         import subprocess
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=True,
+            command_prefix=("docker",),
+            source="host",
+            status="success",
+            version="27.0.1",
+        )
         mock_run.side_effect = subprocess.TimeoutExpired("cmd", 30)
         
         result = run_python_in_docker("print('slow')")
@@ -58,17 +75,30 @@ class RunPythonInDockerTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "sandbox_timeout")
 
-    @patch('cody.sandbox.subprocess.run')
-    def test_run_python_in_docker_handles_docker_not_found(self, mock_run):
-        mock_run.side_effect = FileNotFoundError()
+    @patch('cody.sandbox.resolve_docker_command')
+    def test_run_python_in_docker_handles_docker_not_found(self, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=False,
+            source="host",
+            status="unavailable",
+            detail="Docker command not found via host.",
+        )
         
         result = run_python_in_docker("print('hello')")
         
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "docker_not_available")
 
+    @patch('cody.sandbox.resolve_docker_command')
     @patch('cody.sandbox.subprocess.run')
-    def test_run_python_in_docker_treats_non_zero_exit_as_failure(self, mock_run):
+    def test_run_python_in_docker_treats_non_zero_exit_as_failure(self, mock_run, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=True,
+            command_prefix=("docker",),
+            source="host",
+            status="success",
+            version="27.0.1",
+        )
         mock_run.return_value = MagicMock(
             stdout="partial output\n",
             stderr="boom\n",
@@ -82,6 +112,29 @@ class RunPythonInDockerTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 7)
         self.assertEqual(result["stdout"], "partial output\n")
         self.assertEqual(result["stderr"], "boom\n")
+
+    @patch('cody.sandbox.resolve_docker_command')
+    @patch('cody.sandbox.subprocess.run')
+    def test_run_python_in_docker_uses_wsl_docker_when_resolved(self, mock_run, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=True,
+            command_prefix=("wsl", "-e", "docker"),
+            source="wsl",
+            status="success",
+            version="28.2.2",
+        )
+        mock_run.return_value = MagicMock(
+            stdout="hello from wsl\n",
+            stderr="",
+            returncode=0
+        )
+
+        result = run_python_in_docker("print('hello from wsl')")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["docker_source"], "wsl")
+        invoked = mock_run.call_args.args[0]
+        self.assertEqual(invoked[:3], ["wsl", "-e", "docker"])
 
 
 if __name__ == "__main__":

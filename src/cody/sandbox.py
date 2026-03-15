@@ -1,6 +1,7 @@
 """Docker sandbox runner for executing Python code with strict restrictions."""
 
 from dataclasses import dataclass
+import os
 import subprocess
 
 
@@ -46,6 +47,76 @@ class DockerPolicy:
         return flags
 
 
+@dataclass(frozen=True)
+class DockerCommandResolution:
+    """Resolved Docker invocation path for the current host environment."""
+
+    ok: bool
+    command_prefix: tuple[str, ...] = ()
+    source: str = "none"
+    status: str = "unavailable"
+    detail: str = "Docker executable not found."
+    version: str = ""
+
+
+def resolve_docker_command(timeout_seconds: float = 5.0) -> DockerCommandResolution:
+    """Resolve a working Docker command, falling back to WSL on Windows when needed."""
+
+    last_failure = DockerCommandResolution(ok=False)
+    for command_prefix, source in _docker_candidates():
+        try:
+            completed = subprocess.run(
+                [*command_prefix, "version", "--format", "{{.Server.Version}}"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+            )
+        except FileNotFoundError:
+            last_failure = DockerCommandResolution(
+                ok=False,
+                source=source,
+                status="unavailable",
+                detail=f"Docker command not found via {source}.",
+            )
+            continue
+        except subprocess.TimeoutExpired:
+            last_failure = DockerCommandResolution(
+                ok=False,
+                source=source,
+                status="timeout",
+                detail=f"Docker probe timed out via {source}.",
+            )
+            continue
+
+        if completed.returncode == 0:
+            return DockerCommandResolution(
+                ok=True,
+                command_prefix=tuple(command_prefix),
+                source=source,
+                status="success",
+                detail=f"Docker available via {source}.",
+                version=completed.stdout.strip() or "unknown",
+            )
+
+        detail = completed.stderr.strip() or completed.stdout.strip() or "Docker returned non-zero exit."
+        last_failure = DockerCommandResolution(
+            ok=False,
+            source=source,
+            status="execution_failed",
+            detail=f"Docker probe failed via {source}: {detail}",
+        )
+
+    return last_failure
+
+
+def _docker_candidates() -> list[tuple[list[str], str]]:
+    candidates = [(["docker"], "host")]
+    if os.name == "nt":
+        candidates.append((["wsl", "-e", "docker"], "wsl"))
+    return candidates
+
+
 def run_python_in_docker(code: str, policy: DockerPolicy | None = None) -> dict:
     """Execute Python code in a Docker sandbox with the given policy.
 
@@ -58,8 +129,21 @@ def run_python_in_docker(code: str, policy: DockerPolicy | None = None) -> dict:
         or 'error' and 'message' on failure.
     """
     sandbox_policy = policy or DockerPolicy()
+    docker_command = resolve_docker_command(timeout_seconds=sandbox_policy.timeout_seconds)
+    if not docker_command.ok:
+        error_code = "docker_not_available"
+        if docker_command.status == "timeout":
+            error_code = "sandbox_timeout"
+        elif docker_command.status == "execution_failed":
+            error_code = "docker_unavailable"
+        return {
+            "ok": False,
+            "error": error_code,
+            "message": docker_command.detail,
+        }
+
     cmd: list[str] = [
-        "docker",
+        *docker_command.command_prefix,
         "run",
         *sandbox_policy.to_docker_flags(),
         sandbox_policy.image,
@@ -104,4 +188,5 @@ def run_python_in_docker(code: str, policy: DockerPolicy | None = None) -> dict:
         "stdout": completed.stdout,
         "stderr": completed.stderr,
         "exit_code": completed.returncode,
+        "docker_source": docker_command.source,
     }

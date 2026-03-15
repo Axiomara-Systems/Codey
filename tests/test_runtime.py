@@ -1,14 +1,21 @@
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from urllib import error
 
 from cody import config, runtime
+from cody.sandbox import DockerCommandResolution
 
 
 class RuntimeHealthTests(unittest.TestCase):
-    @patch("cody.runtime.subprocess.run")
-    def test_check_docker_available_reports_success(self, mock_run):
-        mock_run.return_value = MagicMock(stdout="27.0.1\n", stderr="", returncode=0)
+    @patch("cody.runtime.sandbox.resolve_docker_command")
+    def test_check_docker_available_reports_success(self, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=True,
+            command_prefix=("docker",),
+            source="host",
+            status="success",
+            version="27.0.1",
+        )
 
         result = runtime.check_docker_available()
 
@@ -16,15 +23,36 @@ class RuntimeHealthTests(unittest.TestCase):
         self.assertEqual(result.status, "success")
         self.assertIn("27.0.1", result.detail)
 
-    @patch("cody.runtime.subprocess.run")
-    def test_check_docker_available_reports_non_zero_exit(self, mock_run):
-        mock_run.return_value = MagicMock(stdout="", stderr="daemon down", returncode=1)
+    @patch("cody.runtime.sandbox.resolve_docker_command")
+    def test_check_docker_available_reports_non_zero_exit(self, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=False,
+            source="host",
+            status="execution_failed",
+            detail="Docker probe failed via host: daemon down",
+        )
 
         result = runtime.check_docker_available()
 
         self.assertFalse(result.ok)
         self.assertEqual(result.status, "execution_failed")
         self.assertIn("daemon down", result.detail)
+
+    @patch("cody.runtime.sandbox.resolve_docker_command")
+    def test_check_docker_available_reports_wsl_success(self, mock_resolve_docker):
+        mock_resolve_docker.return_value = DockerCommandResolution(
+            ok=True,
+            command_prefix=("wsl", "-e", "docker"),
+            source="wsl",
+            status="success",
+            version="28.2.2",
+        )
+
+        result = runtime.check_docker_available()
+
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "success")
+        self.assertIn("via wsl", result.detail)
 
     @patch("cody.runtime.request.urlopen")
     def test_check_provider_reachable_reports_timeout(self, mock_urlopen):

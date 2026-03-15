@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 from urllib import error, parse, request
 
-from . import config
+from . import config, sandbox
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -43,40 +43,18 @@ def resolve_data_path(path_value: str) -> Path:
 def check_docker_available(timeout_seconds: float = 5.0) -> CheckResult:
     """Check whether Docker is callable for sandbox execution."""
 
-    try:
-        completed = subprocess.run(
-            ["docker", "version", "--format", "{{.Server.Version}}"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
-    except FileNotFoundError:
+    resolution = sandbox.resolve_docker_command(timeout_seconds=timeout_seconds)
+    if not resolution.ok:
         return CheckResult(
             ok=False,
-            status="unavailable",
-            detail="Docker executable not found.",
-        )
-    except subprocess.TimeoutExpired:
-        return CheckResult(
-            ok=False,
-            status="timeout",
-            detail="Docker version probe timed out.",
+            status=resolution.status,
+            detail=resolution.detail,
         )
 
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or "Docker returned non-zero exit."
-        return CheckResult(
-            ok=False,
-            status="execution_failed",
-            detail=detail,
-        )
-
-    version = completed.stdout.strip() or "unknown"
     return CheckResult(
         ok=True,
         status="success",
-        detail=f"Docker available (server version {version}).",
+        detail=f"Docker available via {resolution.source} (server version {resolution.version}).",
     )
 
 
