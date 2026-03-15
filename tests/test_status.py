@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from codey.status import get_phase_1_status, get_phase_2_status, get_phase_3_status
 
@@ -52,6 +53,27 @@ class StatusTests(unittest.TestCase):
             and status["memory_quality_controls"]
             and status["phase_2_metadata_versioned"],
         )
+
+    @patch("cody.status.get_runtime_status")
+    def test_phase_2_status_reflects_degraded_runtime_truth(self, mock_runtime_status):
+        mock_runtime_status.return_value = {
+            "status": "degraded",
+            "checks": {
+                "docker": {"ok": True},
+                "memory_path": {"ok": False},
+                "providers": {
+                    "intent": {"ok": False},
+                    "primary": {"ok": False},
+                    "fallback": {"ok": True},
+                },
+            },
+        }
+
+        status = get_phase_2_status()
+
+        self.assertTrue(status["tooling_contract_expanded"])
+        self.assertFalse(status["memory_quality_controls"])
+        self.assertFalse(status["complete"])
 
     def test_phase_3_status_shape(self):
         status = get_phase_3_status()

@@ -88,6 +88,17 @@ def run_python_in_docker(code: str, policy: DockerPolicy | None = None) -> dict:
             "message": "Sandbox execution exceeded timeout.",
         }
 
+    if completed.returncode != 0:
+        message = completed.stderr.strip() or completed.stdout.strip() or "Sandbox execution failed."
+        return {
+            "ok": False,
+            "error": "sandbox_execution_failed",
+            "message": message,
+            "stdout": completed.stdout,
+            "stderr": completed.stderr,
+            "exit_code": completed.returncode,
+        }
+
     return {
         "ok": True,
         "stdout": completed.stdout,

@@ -1,6 +1,6 @@
 import unittest
 
-from cody.llm import LLMRouter, ToolExecutor, extract_code_block
+from cody.llm import LLMRouter, ProviderOutcome, ToolExecutor, extract_code_block
 
 
 class StubClient:
@@ -72,6 +72,8 @@ class LLMRouterTests(unittest.TestCase):
         self.assertEqual(response["provider"], "stub")
         self.assertTrue(response["queued"])
         self.assertEqual(response["queued_messages"], 1)
+        self.assertEqual(len(response["provider_failures"]), 2)
+        self.assertTrue(response["request_id"])
         self.assertEqual(router.pending_messages, ["hello"])
 
     def test_queued_messages_are_replayed_and_cleared_when_provider_recovers(self):
@@ -91,6 +93,7 @@ class LLMRouterTests(unittest.TestCase):
 
         self.assertEqual(response["provider"], "ollama-local")
         self.assertEqual(response["reply"], "Recovered response")
+        self.assertTrue(response["request_id"])
         self.assertEqual(router.pending_messages, [])
 
         latest_payload = fallback_client.calls[-1]["message"]
@@ -110,6 +113,7 @@ class LLMRouterTests(unittest.TestCase):
             response = router.route_chat("hello", request_id="req-123", recipient="api-http")
 
         self.assertEqual(response["provider"], "ollama-cloud")
+        self.assertEqual(response["request_id"], "req-123")
         joined = "\n".join(captured.output)
         self.assertIn("llm.request.received request_id=req-123 recipient=api-http", joined)
         self.assertIn("llm.call.start request_id=req-123 provider=ollama-cloud", joined)
@@ -169,6 +173,7 @@ class LLMRouterTests(unittest.TestCase):
             self.assertEqual(response["provider"], "local-tool")
             self.assertIn("22", response["reply"])
             self.assertEqual(response["executed_code"], "print(2 + 2 * 10)")
+            self.assertEqual(response["request_id"], "req-123")
         finally:
             cody.llm.sandbox = original_sandbox
 
@@ -183,6 +188,41 @@ class LLMRouterTests(unittest.TestCase):
 
         self.assertEqual(response["provider"], "ollama-cloud")
         self.assertEqual(response["reply"], "Cloud response")
+        self.assertEqual(response["request_id"], "req-123")
+
+    def test_route_chat_surfaces_structured_provider_failures(self):
+        router = LLMRouter(
+            intent_client=StubClient(),
+            primary_client=StubClient(
+                response=ProviderOutcome(
+                    ok=False,
+                    status="timeout",
+                    error="provider_timeout",
+                    detail="cloud timed out",
+                )
+            ),
+            fallback_client=StubClient(
+                response=ProviderOutcome(
+                    ok=False,
+                    status="execution_failed",
+                    error="provider_http_error",
+                    detail="fallback returned HTTP 500",
+                )
+            ),
+        )
+
+        response = router.route_chat("Explain decorators", request_id="req-500")
+
+        self.assertEqual(response["provider"], "stub")
+        self.assertEqual(response["request_id"], "req-500")
+        self.assertEqual(
+            response["provider_failures"][0]["status"],
+            "timeout",
+        )
+        self.assertEqual(
+            response["provider_failures"][1]["status"],
+            "execution_failed",
+        )
 
 
 if __name__ == "__main__":

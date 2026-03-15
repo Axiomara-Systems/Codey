@@ -26,6 +26,43 @@ class APIUITests(unittest.TestCase):
         self.assertEqual(len(run_routes), 1)
         self.assertEqual(run_routes[0].methods, {'POST'})
 
+    @patch("cody.api_ui.status.get_runtime_status")
+    def test_health_endpoint_returns_runtime_status(self, mock_runtime_status):
+        from cody.api_ui import health
+
+        mock_runtime_status.return_value = {"service": "codey", "status": "degraded"}
+
+        result = health()
+
+        self.assertEqual(result["service"], "codey")
+        self.assertEqual(result["status"], "degraded")
+
+    @patch("cody.api_ui.status.get_phase_3_status")
+    @patch("cody.api_ui.status.get_phase_2_status")
+    @patch("cody.api_ui.status.get_phase_1_status")
+    @patch("cody.api_ui.status.get_runtime_status")
+    def test_status_endpoint_includes_runtime_and_phase_views(
+        self,
+        mock_runtime_status,
+        mock_phase_1_status,
+        mock_phase_2_status,
+        mock_phase_3_status,
+    ):
+        from cody.api_ui import status_endpoint
+
+        mock_runtime_status.return_value = {"status": "degraded", "checks": {}}
+        mock_phase_1_status.return_value = {"complete": True}
+        mock_phase_2_status.return_value = {"complete": False}
+        mock_phase_3_status.return_value = {"complete": False}
+
+        result = status_endpoint()
+
+        self.assertEqual(result["status"], "degraded")
+        self.assertIn("runtime", result)
+        self.assertIn("phase_1", result)
+        self.assertIn("phase_2", result)
+        self.assertIn("phase_3", result)
+
 
 if __name__ == "__main__":
     unittest.main()

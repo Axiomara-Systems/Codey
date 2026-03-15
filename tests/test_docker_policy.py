@@ -67,6 +67,22 @@ class RunPythonInDockerTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "docker_not_available")
 
+    @patch('cody.sandbox.subprocess.run')
+    def test_run_python_in_docker_treats_non_zero_exit_as_failure(self, mock_run):
+        mock_run.return_value = MagicMock(
+            stdout="partial output\n",
+            stderr="boom\n",
+            returncode=7
+        )
+
+        result = run_python_in_docker("raise SystemExit(7)")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "sandbox_execution_failed")
+        self.assertEqual(result["exit_code"], 7)
+        self.assertEqual(result["stdout"], "partial output\n")
+        self.assertEqual(result["stderr"], "boom\n")
+
 
 if __name__ == "__main__":
     unittest.main()

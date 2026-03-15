@@ -39,6 +39,17 @@ class ToolExecutor:
         return result
 
 
+@dataclass(frozen=True)
+class ProviderOutcome:
+    """Structured provider outcome for truthful runtime handling."""
+
+    ok: bool
+    status: str
+    response: str | None = None
+    error: str | None = None
+    detail: str | None = None
+
+
 def extract_code_block(text: str) -> str | None:
     """Extract Python code from markdown code blocks."""
     # Match ```python ... ``` or ``` ... ```
@@ -54,9 +65,14 @@ class OllamaClient:
     endpoint: str | None
     timeout: float = 30.0  # Increased timeout for larger models
 
-    def chat(self, message: str, model: str) -> str | None:
+    def chat(self, message: str, model: str) -> ProviderOutcome:
         if not self.endpoint:
-            return None
+            return ProviderOutcome(
+                ok=False,
+                status="unavailable",
+                error="provider_not_configured",
+                detail="No provider endpoint configured.",
+            )
 
         payload = json.dumps({"model": model, "prompt": message, "stream": False}).encode()
         req = request.Request(
@@ -69,9 +85,55 @@ class OllamaClient:
             with request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read().decode("utf-8")
             data = json.loads(raw)
-            return data.get("response")
-        except (error.URLError, TimeoutError, json.JSONDecodeError):
-            return None
+            response = data.get("response")
+            if not isinstance(response, str) or not response.strip():
+                return ProviderOutcome(
+                    ok=False,
+                    status="execution_failed",
+                    error="invalid_provider_response",
+                    detail="Provider response did not include a non-empty response body.",
+                )
+            return ProviderOutcome(
+                ok=True,
+                status="success",
+                response=response,
+            )
+        except error.HTTPError as exc:
+            return ProviderOutcome(
+                ok=False,
+                status="execution_failed",
+                error="provider_http_error",
+                detail=f"Provider returned HTTP {exc.code}.",
+            )
+        except TimeoutError:
+            return ProviderOutcome(
+                ok=False,
+                status="timeout",
+                error="provider_timeout",
+                detail="Provider request timed out.",
+            )
+        except error.URLError as exc:
+            reason = exc.reason
+            if isinstance(reason, TimeoutError):
+                return ProviderOutcome(
+                    ok=False,
+                    status="timeout",
+                    error="provider_timeout",
+                    detail="Provider request timed out.",
+                )
+            return ProviderOutcome(
+                ok=False,
+                status="unavailable",
+                error="provider_unreachable",
+                detail=f"Provider unreachable: {reason}",
+            )
+        except json.JSONDecodeError:
+            return ProviderOutcome(
+                ok=False,
+                status="execution_failed",
+                error="invalid_provider_response",
+                detail="Provider returned invalid JSON.",
+            )
 
 
 @dataclass
@@ -165,55 +227,100 @@ class LLMRouter:
 
     def _route_to_provider(
         self, message: str, system_prompt: str, request_id: str
-    ) -> tuple[str | None, str | None]:
+    ) -> tuple[str | None, str | None, list[dict]]:
         """Send message with system prompt to primary/fallback providers."""
         full_message = f"{system_prompt}\n\nUser: {message}"
+        failures: list[dict] = []
 
+        primary_result = self._call_provider(
+            client=self.primary_client,
+            provider_name="ollama-cloud",
+            model=self.primary_model,
+            message=full_message,
+            request_id=request_id,
+        )
+        if primary_result.ok:
+            return primary_result.response, "ollama-cloud", failures
+        failures.append(
+            self._provider_failure_record("ollama-cloud", self.primary_model, primary_result)
+        )
+
+        fallback_result = self._call_provider(
+            client=self.fallback_client,
+            provider_name="ollama-local",
+            model=self.fallback_model,
+            message=full_message,
+            request_id=request_id,
+        )
+        if fallback_result.ok:
+            return fallback_result.response, "ollama-local", failures
+        failures.append(
+            self._provider_failure_record("ollama-local", self.fallback_model, fallback_result)
+        )
+
+        return None, None, failures
+
+    def _call_provider(
+        self,
+        client: OllamaClient,
+        provider_name: str,
+        model: str,
+        message: str,
+        request_id: str,
+    ) -> ProviderOutcome:
         self.logger.info(
             "llm.call.start request_id=%s provider=%s model=%s",
             request_id,
-            "ollama-cloud",
-            self.primary_model,
+            provider_name,
+            model,
         )
-        primary_reply = self.primary_client.chat(full_message, model=self.primary_model)
-        if primary_reply:
+        result = self._normalize_provider_result(client.chat(message, model=model))
+        if result.ok:
             self.logger.info(
                 "llm.call.success request_id=%s provider=%s model=%s",
                 request_id,
-                "ollama-cloud",
-                self.primary_model,
+                provider_name,
+                model,
             )
-            return primary_reply, "ollama-cloud"
-        self.logger.info(
-            "llm.call.unavailable request_id=%s provider=%s model=%s",
-            request_id,
-            "ollama-cloud",
-            self.primary_model,
-        )
-
-        self.logger.info(
-            "llm.call.start request_id=%s provider=%s model=%s",
-            request_id,
-            "ollama-local",
-            self.fallback_model,
-        )
-        fallback_reply = self.fallback_client.chat(full_message, model=self.fallback_model)
-        if fallback_reply:
+        else:
             self.logger.info(
-                "llm.call.success request_id=%s provider=%s model=%s",
+                "llm.call.failure request_id=%s provider=%s model=%s status=%s error=%s",
                 request_id,
-                "ollama-local",
-                self.fallback_model,
+                provider_name,
+                model,
+                result.status,
+                result.error or "unknown",
             )
-            return fallback_reply, "ollama-local"
-        self.logger.info(
-            "llm.call.unavailable request_id=%s provider=%s model=%s",
-            request_id,
-            "ollama-local",
-            self.fallback_model,
+        return result
+
+    def _normalize_provider_result(
+        self,
+        result: ProviderOutcome | str | None,
+    ) -> ProviderOutcome:
+        if isinstance(result, ProviderOutcome):
+            return result
+        if isinstance(result, str) and result.strip():
+            return ProviderOutcome(ok=True, status="success", response=result)
+        return ProviderOutcome(
+            ok=False,
+            status="unavailable",
+            error="provider_unavailable",
+            detail="Provider did not return a response.",
         )
 
-        return None, None
+    def _provider_failure_record(
+        self,
+        provider_name: str,
+        model: str,
+        result: ProviderOutcome,
+    ) -> dict:
+        return {
+            "provider": provider_name,
+            "model": model,
+            "status": result.status,
+            "error": result.error or "unknown",
+            "detail": result.detail or "",
+        }
 
     def route_chat(self, message: str, request_id: str | None = None, recipient: str = "unknown") -> dict:
         """Route a chat message through intent resolver to tools or LLM."""
@@ -234,11 +341,13 @@ class LLMRouter:
                 "llm.intent.tool_executing request_id=%s",
                 trace_id,
             )
-            return self._execute_tool_and_respond(intent_result, trace_id)
+            result = self._execute_tool_and_respond(intent_result, trace_id)
+            result["request_id"] = trace_id
+            return result
 
         # Stage 2: Send to primary/fallback with system prompt
         composed_message = self._compose_message(message)
-        reply, provider = self._route_to_provider(
+        reply, provider, failures = self._route_to_provider(
             composed_message, intent_result, request_id=trace_id
         )
 
@@ -251,7 +360,7 @@ class LLMRouter:
                 provider,
                 len(self.pending_messages),
             )
-            return {"reply": reply, "provider": provider}
+            return {"reply": reply, "provider": provider, "request_id": trace_id}
 
         # All providers failed - queue message and return stub
         self.pending_messages.append(message)
@@ -265,6 +374,8 @@ class LLMRouter:
         return {
             "reply": f"[stub] Cody saved your message while providers are unavailable: {message}",
             "provider": "stub",
+            "request_id": trace_id,
             "queued": True,
             "queued_messages": len(self.pending_messages),
+            "provider_failures": failures,
         }

@@ -159,7 +159,7 @@ if FastAPI:
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "ok", "service": "cody"}
+        return status.get_runtime_status()
 
 
     @app.get("/", response_class=HTMLResponse)
@@ -169,7 +169,14 @@ if FastAPI:
 
     @app.get("/status")
     def status_endpoint() -> dict:
-        return {"phase_1": status.get_phase_1_status(), "phase_2": status.get_phase_2_status(), "phase_3": status.get_phase_3_status()}
+        runtime_status = status.get_runtime_status()
+        return {
+            "status": runtime_status["status"],
+            "runtime": runtime_status,
+            "phase_1": status.get_phase_1_status(),
+            "phase_2": status.get_phase_2_status(),
+            "phase_3": status.get_phase_3_status(),
+        }
 
 
     @app.post("/chat")

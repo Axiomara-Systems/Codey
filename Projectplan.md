@@ -10,44 +10,46 @@ Use this section as the single resume point after each working session.
 
 ### Current Snapshot
 
-- Bookmark date: March 14, 2026
+- Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 2 - Truthful Runtime Core
+- Current slice: Slice 3 - Stable Orty-to-Codey Task Contract
 - Slice status: Ready to start
-- Last green slice: Slice 1 - Identity, Packaging, and Fresh-Clone Reliability
+- Last green slice: Slice 2 - Truthful Runtime Core
 - Last yellow slice: none
 - Last red slice: none
+- Next operator checkpoint: After Slice 3 - first go/no-go on stable Orty task contract
 
 ### Current Reality
 
 - Codey is cloned at `/home/ortluk/ortluk-hub/Codey` on `main`.
 - Fresh-venv editable install and root `pytest -q` now work without manual `PYTHONPATH`.
 - Canonical public entrypoints now run under `python -m codey.api_ui` and `python -m codey.tcp_server`, while `cody` remains as a compatibility namespace.
+- Runtime health now reports real dependency state for Docker, provider reachability, and writable memory path.
 - The current Orty `codey` bot is a planning stub, not yet a real worker.
 
 ### Active Blockers
 
-- Runtime health/status still overstates readiness because dependency checks and failure classification are too shallow.
-- Sandbox execution still reports `ok` for non-zero exits.
-- Provider unavailability and execution failure still need stronger structured reporting.
+- There is still no stable task API for Orty to create, observe, and cancel real Codey work.
+- Repo/workspace attachment is not implemented yet, so task context cannot be grounded to a codebase.
+- Runtime truthfulness is improved, but there is still no durable task/event store for supervised orchestration.
 
 ### Next Resume Action
 
-Start Slice 2 by making runtime behavior truthful:
+Start Slice 3 by establishing the first stable Orty-to-Codey task contract:
 
-1. treat non-zero sandbox exits as failures
-2. add structured provider failure outcomes
-3. add startup dependency checks for Docker, provider reachability, and writable paths
-4. make health/status reflect real runtime state
+1. add `create task`, `get task`, `list events`, and `cancel task`
+2. define `bug_report` as the first structured task type
+3. add durable task records and event history
+4. make HTTP and TCP return task state, not only free-form chat replies
 
 ### Gate To Clear Before Advancing
 
-Slice 2 is not green until all of the following are true:
+Slice 3 is not green until all of the following are true:
 
-- non-zero sandbox exits are not reported as success
-- health/status surfaces degraded dependency state honestly
-- provider failures are classified explicitly
-- tests cover timeout, unavailable dependency, and execution-failure paths
+- integration tests can submit a bug report task and receive a task id
+- polling and event retrieval return deterministic task states
+- cancelled tasks stop cleanly and record that state
+- the task contract is stable enough for Checkpoint 1 review
 
 ### Session Update Rule
 
@@ -62,6 +64,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-15: Slice 2 completed on `codex/slice1-packaging-reliability`; sandbox non-zero exits now fail honestly, provider outcomes are structured, and health/status report real dependency degradation.
 - 2026-03-14: Slice 1 completed on `codex/slice1-packaging-reliability`; fresh-venv editable install, root `pytest`, and canonical `codey` startup entrypoints are now working.
 - 2026-03-14: Initial Codey review completed, first roadmap written, slice workflow added, and Slice 1 chosen as the starting point.
 
@@ -87,6 +90,48 @@ March 14, 2026
 - Repo and workspace attachment must be explicit and preserved as part of task identity.
 - Auth between Orty and Codey should remain service-to-service and non-user-facing.
 - Any write, patch, or verification phase should remain approval-aware so Orty can enforce supervised execution.
+
+## Decision Checkpoints and Advancement Rules
+
+### Default Advancement Rule
+
+Codey may advance under best-practice assumptions without operator input only when all of the following are true:
+
+- the current slice gate is green
+- the work stays inside the approved slice scope and architecture
+- no new trust boundary, destructive capability, auth contract, or deployment topology is introduced
+- the previous slice was not left yellow
+- the decision confidence is at least 75%
+
+### Operator Input Is Required When
+
+- an explicit decision checkpoint below is reached
+- a slice ends yellow or red
+- the best available decision confidence is below 75%
+- the next slice introduces repo write capability or broader execution power
+- the next slice changes Orty/Codey service contracts, auth, service ownership, or deployment model
+- the next slice changes retention, memory, security, or isolation assumptions
+- observed behavior conflicts with the plan enough that best-practice assumptions are no longer safe
+
+### Confidence Rule
+
+- Confidence of 75% or higher: Codey may proceed if the slice gate is green and no other approval rule is triggered.
+- Confidence below 75%: pause and request operator approval before advancing or locking in the decision.
+
+### Explicit Decision Checkpoints
+
+- Checkpoint 1: required after Slice 3. Decision: continue from truthful runtime plus stable task API into repo-attached work, or stop/pivot.
+- Checkpoint 2: required after Slice 5. Decision: continue from read-only bug triage into supervised planning and write-capable work, or stop/pivot.
+- Checkpoint 3: required before starting Slice 8. Decision: allow real Orty bot-runner integration and live multi-service wiring, or hold Codey as a standalone supervised tool longer.
+- Checkpoint 4: required after Slice 9. Decision: beta go/no-go for supervised operator use.
+
+### Auto-Advance Guidance By Slice
+
+- Slices 1-2: may auto-advance on green tests and best-practice assumptions.
+- Slices 4-5: may auto-advance on green tests after Checkpoint 1, as long as Codey remains read-only.
+- Slices 6-7: do not auto-advance into or through write-capable behavior without Checkpoint 2 approval.
+- Slice 8: requires Checkpoint 3 approval because it changes live Orty integration behavior.
+- Slice 9: requires Checkpoint 4 approval before treating the system as beta-ready.
 
 ## Executive Summary
 

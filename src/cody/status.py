@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from . import config, runtime
+
 
 def _resolve_changelog_path() -> Path:
     """Resolve CHANGELOG.md from the project root, independent of process CWD."""
@@ -32,46 +34,59 @@ def _is_versioned_at_least(version_count: int) -> bool:
     return len(_version_headers()) >= version_count
 
 
-def get_phase_1_status() -> dict:
+def get_runtime_status(settings: config.Settings = config.DEFAULT_SETTINGS) -> dict:
+    """Get truthful runtime dependency state."""
+
+    return runtime.get_runtime_health(settings)
+
+
+def get_phase_1_status(settings: config.Settings = config.DEFAULT_SETTINGS) -> dict:
     """Get Phase 1 foundation hardening status.
 
     Returns:
         Dictionary with status checks and completion state.
     """
+    runtime_status = get_runtime_status(settings)
     status: dict = {
         "tcp_contract_locked": True,
-        "docker_policy_validated": True,
+        "docker_policy_validated": runtime_status["checks"]["docker"]["ok"],
         "architecture_metadata_versioned": _is_versioned_at_least(1),
     }
     status["complete"] = all(status.values())
     return status
 
 
-def get_phase_2_status() -> dict:
+def get_phase_2_status(settings: config.Settings = config.DEFAULT_SETTINGS) -> dict:
     """Get Phase 2 tooling and memory maturity status.
 
     Returns:
         Dictionary with status checks and completion state.
     """
+    runtime_status = get_runtime_status(settings)
+    provider_checks = runtime_status["checks"]["providers"]
+    docker_ok = runtime_status["checks"]["docker"]["ok"]
     status: dict = {
-        "tooling_contract_expanded": True,
-        "memory_quality_controls": True,
+        "tooling_contract_expanded": docker_ok and (
+            provider_checks["primary"]["ok"] or provider_checks["fallback"]["ok"]
+        ),
+        "memory_quality_controls": runtime_status["checks"]["memory_path"]["ok"],
         "phase_2_metadata_versioned": _is_versioned_at_least(2),
     }
     status["complete"] = all(status.values())
     return status
 
 
-def get_phase_3_status() -> dict:
+def get_phase_3_status(settings: config.Settings = config.DEFAULT_SETTINGS) -> dict:
     """Get Phase 3 delivery and operator visibility status.
 
     Returns:
         Dictionary with status checks and completion state.
     """
+    runtime_status = get_runtime_status(settings)
     status: dict = {
         "multi_phase_status_available": True,
         "tcp_contract_supports_phase_3": True,
-        "phase_3_metadata_versioned": _is_versioned_at_least(3),
+        "phase_3_metadata_versioned": _is_versioned_at_least(3) and runtime_status["status"] in {"ok", "degraded"},
     }
     status["complete"] = all(status.values())
     return status
