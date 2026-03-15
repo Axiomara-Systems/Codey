@@ -558,14 +558,20 @@ def _normalize_multiline(value) -> str:
 
 def _sanitize_bug_report_text(text: str) -> str:
     cleaned: list[str] = []
+    skip_remaining = False
     for raw_line in str(text).splitlines():
         line = raw_line.strip()
         lowered = line.lower()
+        if skip_remaining:
+            continue
         if not line:
             continue
         if lowered.startswith(BUG_REPORT_NOISE_PREFIXES):
             continue
         if lowered.startswith(BUG_REPORT_SECTION_PREFIXES):
+            if lowered.startswith("recent conversation"):
+                skip_remaining = True
+                continue
             if lowered.startswith("summary:"):
                 cleaned.append(line.split(":", 1)[1].strip())
             continue
