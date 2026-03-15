@@ -351,7 +351,7 @@ def _collect_workspace_context(
         tree = workspaces.list_workspace_tree(
             workspace_ref,
             max_depth=16,
-            limit=1200,
+            limit=10000,
             allowed_roots=allowed_workspace_roots,
         )
         tests = workspaces.discover_workspace_tests(
