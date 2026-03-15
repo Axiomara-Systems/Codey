@@ -8,6 +8,32 @@ from cody.tasks import TaskStore
 
 
 class APIUITests(unittest.TestCase):
+    def test_build_router_uses_configured_models(self):
+        from cody import config as config_module
+        from cody.api_ui import _build_router
+
+        custom_settings = config_module.Settings(
+            ollama_intent_url="http://intent",
+            ollama_primary_url="http://primary",
+            ollama_fallback_url="http://fallback",
+            ollama_intent_timeout_seconds=5.0,
+            ollama_primary_timeout_seconds=45.0,
+            ollama_fallback_timeout_seconds=120.0,
+            intent_model="intent-a",
+            primary_model="primary-a",
+            fallback_model="fallback-a",
+        )
+
+        with patch("cody.api_ui.config.DEFAULT_SETTINGS", custom_settings):
+            router = _build_router()
+
+        self.assertEqual(router.intent_model, "intent-a")
+        self.assertEqual(router.primary_model, "primary-a")
+        self.assertEqual(router.fallback_model, "fallback-a")
+        self.assertEqual(router.intent_client.timeout, 5.0)
+        self.assertEqual(router.primary_client.timeout, 45.0)
+        self.assertEqual(router.fallback_client.timeout, 120.0)
+
     def test_render_chat_page_contains_chat_form_and_chat_endpoint(self):
         html = render_chat_page()
 

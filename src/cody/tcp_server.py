@@ -9,9 +9,21 @@ from . import config, llm, sandbox, status, tasks
 
 def _build_router() -> llm.LLMRouter:
     return llm.LLMRouter(
-        intent_client=llm.OllamaClient(config.DEFAULT_SETTINGS.ollama_intent_url),
-        primary_client=llm.OllamaClient(config.DEFAULT_SETTINGS.ollama_primary_url),
-        fallback_client=llm.OllamaClient(config.DEFAULT_SETTINGS.ollama_fallback_url),
+        intent_client=llm.OllamaClient(
+            config.DEFAULT_SETTINGS.ollama_intent_url,
+            timeout=config.DEFAULT_SETTINGS.ollama_intent_timeout_seconds,
+        ),
+        primary_client=llm.OllamaClient(
+            config.DEFAULT_SETTINGS.ollama_primary_url,
+            timeout=config.DEFAULT_SETTINGS.ollama_primary_timeout_seconds,
+        ),
+        fallback_client=llm.OllamaClient(
+            config.DEFAULT_SETTINGS.ollama_fallback_url,
+            timeout=config.DEFAULT_SETTINGS.ollama_fallback_timeout_seconds,
+        ),
+        intent_model=config.DEFAULT_SETTINGS.intent_model,
+        primary_model=config.DEFAULT_SETTINGS.primary_model,
+        fallback_model=config.DEFAULT_SETTINGS.fallback_model,
     )
 
 

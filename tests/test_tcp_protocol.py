@@ -62,6 +62,32 @@ class TCPProtocolTests(unittest.TestCase):
         self.assertIn("status", response)
         self.assertIn("tcp_contract_supports_phase_3", response["status"])
 
+    def test_build_router_uses_configured_models(self):
+        from cody import config as config_module
+        from cody.tcp_server import _build_router
+
+        custom_settings = config_module.Settings(
+            ollama_intent_url="http://intent",
+            ollama_primary_url="http://primary",
+            ollama_fallback_url="http://fallback",
+            ollama_intent_timeout_seconds=5.0,
+            ollama_primary_timeout_seconds=45.0,
+            ollama_fallback_timeout_seconds=120.0,
+            intent_model="intent-b",
+            primary_model="primary-b",
+            fallback_model="fallback-b",
+        )
+
+        with patch("cody.tcp_server.config.DEFAULT_SETTINGS", custom_settings):
+            router = _build_router()
+
+        self.assertEqual(router.intent_model, "intent-b")
+        self.assertEqual(router.primary_model, "primary-b")
+        self.assertEqual(router.fallback_model, "fallback-b")
+        self.assertEqual(router.intent_client.timeout, 5.0)
+        self.assertEqual(router.primary_client.timeout, 45.0)
+        self.assertEqual(router.fallback_client.timeout, 120.0)
+
     def test_invalid_json_framing(self):
         response = self._send_line(b'{"cmd":"ping"\n')
         self.assertEqual(response["ok"], False)
