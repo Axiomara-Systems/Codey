@@ -3,7 +3,7 @@
 import logging
 import textwrap
 
-from . import config, llm, sandbox, status, tasks, workspaces
+from . import config, llm, sandbox, status, tasks, ui_helpers, workspaces
 
 # Configure logging to see LLM routing details
 logging.basicConfig(
@@ -45,6 +45,8 @@ except ImportError:
     HTMLResponse = None
     HTTPException = Exception
     BaseModel = object
+
+app = None
 
 
 def render_chat_page() -> str:
@@ -258,6 +260,30 @@ if FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def chat_ui() -> str:
         return render_chat_page()
+
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard() -> str:
+        """Render operator dashboard with task list and stats."""
+        return render_dashboard_page()
+
+
+    @app.get("/tasks", response_class=HTMLResponse)
+    def tasks_list(status_filter: str = "") -> str:
+        """Render task list page."""
+        return render_tasks_list_page(status_filter)
+
+
+    @app.get("/tasks/{task_id}", response_class=HTMLResponse)
+    def task_detail(task_id: str) -> str:
+        """Render task detail page."""
+        return render_task_detail_page(task_id)
+
+
+    @app.get("/tasks/{task_id}/plan/view", response_class=HTMLResponse)
+    def view_plan(task_id: str) -> str:
+        """Render fix plan detail page."""
+        return render_plan_view_page(task_id)
 
 
     @app.get("/status")
@@ -528,8 +554,529 @@ if FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (NotADirectoryError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-else:
-    app = None
+
+
+def render_dashboard_page() -> str:
+    """Render operator dashboard with task list and statistics."""
+    # Get all tasks
+    import os
+    from pathlib import Path
+    
+    tasks_dir = Path(config.DEFAULT_SETTINGS.task_store_path)
+    all_tasks = []
+    stats = {"total": 0, "queued": 0, "in_progress": 0, "completed": 0, "failed": 0, "paused": 0}
+    
+    if tasks_dir.exists():
+        for task_dir in tasks_dir.iterdir():
+            if task_dir.is_dir():
+                task_file = task_dir / "task.json"
+                if task_file.exists():
+                    import json
+                    task = json.loads(task_file.read_text())
+                    all_tasks.append(task)
+                    
+                    status = task.get("status", "")
+                    stats["total"] += 1
+                    if status == "queued":
+                        stats["queued"] += 1
+                    elif status in ("triaged", "planned", "plan_approved", "executing", "verifying"):
+                        stats["in_progress"] += 1
+                    elif status == "completed":
+                        stats["completed"] += 1
+                    elif status in ("execution_failed", "verification_failed"):
+                        stats["failed"] += 1
+                    elif status == "paused":
+                        stats["paused"] += 1
+    
+    # Sort by updated_at descending
+    all_tasks.sort(key=lambda t: t.get("updated_at", 0), reverse=True)
+    
+    stats_html = ui_helpers.render_dashboard_stats(stats)
+    tasks_html = ui_helpers.render_task_list(all_tasks[:50])  # Limit to 50
+    
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Codey Operator Dashboard</title>
+    <style>
+        :root {{
+            --bg-primary: #0f172a;
+            --bg-secondary: #1e293b;
+            --text-primary: #f1f5f9;
+            --text-secondary: #94a3b8;
+            --border: #334155;
+            --accent: #3b82f6;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+        }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.6;
+        }}
+        .container {{ max-width: 1400px; margin: 0 auto; padding: 24px; }}
+        h1 {{ font-size: 1.75rem; margin-bottom: 24px; }}
+        h2 {{ font-size: 1.25rem; margin: 24px 0 16px; color: var(--text-secondary); }}
+        
+        .dashboard-stats {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 16px;
+            margin-bottom: 32px;
+        }}
+        .stat-card {{
+            background: var(--bg-secondary);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+            text-align: center;
+        }}
+        .stat-value {{ font-size: 2rem; font-weight: bold; display: block; }}
+        .stat-label {{ color: var(--text-secondary); font-size: 0.875rem; }}
+        .stat-success .stat-value {{ color: var(--success); }}
+        .stat-danger .stat-value {{ color: var(--danger); }}
+        .stat-warning .stat-value {{ color: var(--warning); }}
+        
+        .task-list {{
+            width: 100%;
+            border-collapse: collapse;
+            background: var(--bg-secondary);
+            border-radius: 12px;
+            overflow: hidden;
+        }}
+        .task-list th, .task-list td {{
+            padding: 12px 16px;
+            text-align: left;
+            border-bottom: 1px solid var(--border);
+        }}
+        .task-list th {{ background: rgba(0,0,0,0.2); font-weight: 600; }}
+        .task-list tr:hover {{ background: rgba(255,255,255,0.02); }}
+        .task-list a {{ color: var(--accent); text-decoration: none; }}
+        .task-list a:hover {{ text-decoration: underline; }}
+        
+        .status-badge {{
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+        }}
+        .status-gray {{ background: #475569; color: #f1f5f9; }}
+        .status-blue {{ background: #1d4ed8; color: #dbeafe; }}
+        .status-indigo {{ background: #4f46e5; color: #e0e7ff; }}
+        .status-green {{ background: #16a34a; color: #dcfce7; }}
+        .status-yellow {{ background: #ca8a04; color: #fef9c3; }}
+        .status-red {{ background: #dc2626; color: #fee2e2; }}
+        .status-orange {{ background: #ea580c; color: #ffedd5; }}
+        .status-purple {{ background: #7c3aed; color: #ede9fe; }}
+        
+        .timestamp {{ color: var(--text-secondary); font-size: 0.875rem; }}
+        .empty-state {{ padding: 40px; text-align: center; color: var(--text-secondary); }}
+        
+        .nav {{ margin-bottom: 24px; }}
+        .nav a {{ color: var(--accent); text-decoration: none; margin-right: 16px; }}
+        .nav a:hover {{ text-decoration: underline; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="nav">
+            <a href="/dashboard">Dashboard</a>
+            <a href="/tasks">All Tasks</a>
+            <a href="/">Chat</a>
+        </div>
+        <h1>Codey Operator Dashboard</h1>
+        {stats_html}
+        <h2>Recent Tasks</h2>
+        {tasks_html}
+    </div>
+</body>
+</html>"""
+
+
+def render_tasks_list_page(status_filter: str = "") -> str:
+    """Render all tasks list page."""
+    import os
+    from pathlib import Path
+    import json
+    
+    tasks_dir = Path(config.DEFAULT_SETTINGS.task_store_path)
+    all_tasks = []
+    
+    if tasks_dir.exists():
+        for task_dir in tasks_dir.iterdir():
+            if task_dir.is_dir():
+                task_file = task_dir / "task.json"
+                if task_file.exists():
+                    task = json.loads(task_file.read_text())
+                    if not status_filter or task.get("status") == status_filter:
+                        all_tasks.append(task)
+    
+    all_tasks.sort(key=lambda t: t.get("updated_at", 0), reverse=True)
+    tasks_html = ui_helpers.render_task_list(all_tasks)
+    
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>All Tasks - Codey</title>
+    <link rel="stylesheet" href="/dashboard" />
+</head>
+<body>
+    <div class="container">
+        <div class="nav">
+            <a href="/dashboard">Dashboard</a>
+            <a href="/tasks">All Tasks</a>
+            <a href="/">Chat</a>
+        </div>
+        <h1>All Tasks</h1>
+        {tasks_html}
+    </div>
+</body>
+</html>"""
+
+
+def render_task_detail_page(task_id: str) -> str:
+    """Render task detail page."""
+    from pathlib import Path
+    import json
+    
+    tasks_dir = Path(config.DEFAULT_SETTINGS.task_store_path)
+    task_file = tasks_dir / task_id / "task.json"
+    
+    if not task_file.exists():
+        return f"""<!doctype html><html><head><title>Task Not Found</title></head>
+        <body><div class="container"><h1>Task Not Found</h1><p>Task {task_id} does not exist.</p>
+        <a href="/dashboard">Back to Dashboard</a></div></body></html>"""
+    
+    task = json.loads(task_file.read_text())
+    
+    # Get artifacts
+    artifacts = []
+    artifacts_dir = tasks_dir / task_id / "artifacts"
+    if artifacts_dir.exists():
+        for artifact_file in artifacts_dir.glob("*.json"):
+            artifacts.append(json.loads(artifact_file.read_text()))
+    
+    # Get events
+    events = []
+    events_file = tasks_dir / task_id / "events.jsonl"
+    if events_file.exists():
+        for line in events_file.read_text().splitlines():
+            if line.strip():
+                events.append(json.loads(line))
+    
+    detail_html = ui_helpers.render_task_detail(task, artifacts, events)
+    
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>{ui_helpers.escape_html(task.get('title', 'Task'))} - Codey</title>
+    <style>
+        :root {{
+            --bg-primary: #0f172a;
+            --bg-secondary: #1e293b;
+            --text-primary: #f1f5f9;
+            --text-secondary: #94a3b8;
+            --border: #334155;
+            --accent: #3b82f6;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+        }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.6;
+        }}
+        .container {{ max-width: 1200px; margin: 0 auto; padding: 24px; }}
+        .nav {{ margin-bottom: 24px; }}
+        .nav a {{ color: var(--accent); text-decoration: none; margin-right: 16px; }}
+        h1 {{ font-size: 1.75rem; margin-bottom: 16px; }}
+        h2 {{ font-size: 1.25rem; margin: 24px 0 16px; color: var(--text-secondary); }}
+        h3 {{ font-size: 1rem; margin: 16px 0 8px; }}
+        
+        .task-header {{ display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }}
+        .task-meta {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            background: var(--bg-secondary);
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 24px;
+        }}
+        .meta-item label {{ color: var(--text-secondary); font-size: 0.875rem; display: block; }}
+        
+        .task-description, .task-status-reason {{
+            background: var(--bg-secondary);
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 24px;
+        }}
+        
+        .task-actions {{
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 24px;
+            padding: 20px;
+            background: var(--bg-secondary);
+            border-radius: 12px;
+        }}
+        .inline-form {{ display: inline; }}
+        .btn {{
+            display: inline-block;
+            padding: 10px 20px;
+            border-radius: 8px;
+            border: none;
+            cursor: pointer;
+            font-size: 0.875rem;
+            text-decoration: none;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            border: 1px solid var(--border);
+        }}
+        .btn:hover {{ opacity: 0.9; }}
+        .btn-primary {{ background: var(--accent); border-color: var(--accent); }}
+        .btn-success {{ background: var(--success); border-color: var(--success); }}
+        .btn-danger {{ background: var(--danger); border-color: var(--danger); }}
+        .btn-warning {{ background: var(--warning); border-color: var(--warning); color: #000; }}
+        .btn-secondary {{ background: transparent; }}
+        .btn-sm {{ padding: 6px 12px; font-size: 0.75rem; }}
+        
+        .artifacts-list, .events-timeline {{
+            background: var(--bg-secondary);
+            border-radius: 12px;
+            padding: 20px;
+        }}
+        .artifact-item {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 12px;
+            border-bottom: 1px solid var(--border);
+        }}
+        .artifact-item:last-child {{ border-bottom: none; }}
+        .artifact-type {{
+            background: var(--accent);
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+        }}
+        .artifact-id {{ color: var(--text-secondary); font-size: 0.75rem; }}
+        .artifact-time {{ color: var(--text-secondary); font-size: 0.75rem; margin-left: auto; }}
+        
+        .timeline-item {{
+            display: flex;
+            gap: 16px;
+            padding: 12px 0;
+        }}
+        .timeline-marker {{
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: var(--accent);
+            flex-shrink: 0;
+            margin-top: 4px;
+        }}
+        .timeline-content {{ flex: 1; }}
+        .timeline-header {{
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+        }}
+        .event-type {{ font-weight: 600; font-size: 0.875rem; }}
+        .event-time {{ color: var(--text-secondary); font-size: 0.75rem; }}
+        .timeline-message {{ color: var(--text-secondary); font-size: 0.875rem; }}
+        
+        .empty-state {{ padding: 20px; text-align: center; color: var(--text-secondary); }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="nav">
+            <a href="/dashboard">Dashboard</a>
+            <a href="/tasks">All Tasks</a>
+            <a href="/">Chat</a>
+        </div>
+        {detail_html}
+    </div>
+</body>
+</html>"""
+
+
+def render_plan_view_page(task_id: str) -> str:
+    """Render fix plan detail page."""
+    from pathlib import Path
+    import json
+    
+    tasks_dir = Path(config.DEFAULT_SETTINGS.task_store_path)
+    plan_file = tasks_dir / task_id / "artifacts" / "fix_plan.json"
+    
+    if not plan_file.exists():
+        return f"""<!doctype html><html><head><title>Plan Not Found</title></head>
+        <body><div class="container"><h1>Plan Not Found</h1><p>No fix plan exists for task {task_id}.</p>
+        <a href="/tasks/{task_id}">Back to Task</a></div></body></html>"""
+    
+    plan = json.loads(plan_file.read_text())
+    plan_html = ui_helpers.render_plan_detail(plan)
+    
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Fix Plan - Codey</title>
+    <style>
+        :root {{
+            --bg-primary: #0f172a;
+            --bg-secondary: #1e293b;
+            --text-primary: #f1f5f9;
+            --text-secondary: #94a3b8;
+            --border: #334155;
+            --accent: #3b82f6;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+        }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.6;
+        }}
+        .container {{ max-width: 1000px; margin: 0 auto; padding: 24px; }}
+        .nav {{ margin-bottom: 24px; }}
+        .nav a {{ color: var(--accent); text-decoration: none; margin-right: 16px; }}
+        h2 {{ font-size: 1.25rem; margin: 24px 0 16px; }}
+        h3 {{ font-size: 1rem; margin: 16px 0 8px; }}
+        
+        .plan-detail {{
+            background: var(--bg-secondary);
+            border-radius: 12px;
+            padding: 24px;
+        }}
+        .plan-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 24px;
+        }}
+        .approval-status {{
+            padding: 6px 16px;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }}
+        .approval-pending {{ background: var(--warning); color: #000; }}
+        .approval-approved {{ background: var(--success); color: #fff; }}
+        .approval-rejected {{ background: var(--danger); color: #fff; }}
+        
+        .plan-summary {{
+            background: rgba(0,0,0,0.2);
+            padding: 16px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+        }}
+        .plan-metrics {{
+            display: flex;
+            gap: 24px;
+            margin-top: 16px;
+        }}
+        .metric label {{ color: var(--text-secondary); font-size: 0.875rem; }}
+        .metric span {{ font-weight: 600; margin-left: 8px; }}
+        
+        .root-cause {{
+            background: rgba(59, 130, 246, 0.1);
+            border: 1px solid var(--accent);
+            padding: 16px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+        }}
+        
+        .steps-list {{ margin-bottom: 24px; }}
+        .step-item {{
+            display: flex;
+            gap: 16px;
+            padding: 16px;
+            background: rgba(0,0,0,0.2);
+            border-radius: 8px;
+            margin-bottom: 12px;
+            border-left: 4px solid var(--border);
+        }}
+        .step-risk-low {{ border-left-color: var(--success); }}
+        .step-risk-medium {{ border-left-color: var(--warning); }}
+        .step-risk-high {{ border-left-color: var(--danger); }}
+        .step-number {{
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: var(--accent);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            flex-shrink: 0;
+        }}
+        .step-content {{ flex: 1; }}
+        .step-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }}
+        .step-action {{ font-weight: 600; text-transform: uppercase; font-size: 0.875rem; }}
+        .step-risk {{
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            text-transform: uppercase;
+        }}
+        .risk-low {{ background: var(--success); }}
+        .risk-medium {{ background: var(--warning); color: #000; }}
+        .risk-high {{ background: var(--danger); }}
+        .step-description {{ color: var(--text-secondary); margin-bottom: 8px; }}
+        .step-files {{ font-size: 0.875rem; color: var(--text-secondary); }}
+        
+        .file-section, .plan-risks {{
+            background: rgba(0,0,0,0.2);
+            padding: 16px;
+            border-radius: 8px;
+            margin-bottom: 16px;
+        }}
+        .file-list {{ list-style: none; }}
+        .file-item {{
+            padding: 8px;
+            border-bottom: 1px solid var(--border);
+            font-family: monospace;
+            font-size: 0.875rem;
+        }}
+        .file-more {{ color: var(--text-secondary); font-style: italic; }}
+        
+        .risk-list {{ list-style: disc; padding-left: 20px; }}
+        .risk-item {{ padding: 4px 0; color: var(--text-secondary); }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="nav">
+            <a href="/dashboard">Dashboard</a>
+            <a href="/tasks/{task_id}">Back to Task</a>
+        </div>
+        {plan_html}
+    </div>
+</body>
+</html>"""
 
 
 def main() -> None:
