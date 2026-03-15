@@ -12,45 +12,49 @@ Use this section as the single resume point after each working session.
 
 - Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 5 - Bug Triage Specialist Mode
+- Current slice: Slice 6 - Planning and Supervised Fix Drafting
 - Slice status: Green
-- Last green slice: Slice 5 - Bug Triage Specialist Mode
+- Last green slice: Slice 6 - Planning and Supervised Fix Drafting
 - Last yellow slice: none
 - Last red slice: none
-- Next operator checkpoint: Checkpoint 2 review pending before Slice 6
+- Next operator checkpoint: Checkpoint 3 review pending before Slice 7 (bounded write capability)
 
 ### Current Reality
 
-- Codey is cloned at `/home/ortluk/ortluk-hub/Codey` on `main`.
+- Codey is cloned at `/home/ortluk/ortluk-hub/Codey` on `codex/slice1-packaging-reliability`.
 - Fresh-venv editable install and root `pytest -q` now work without manual `PYTHONPATH`.
 - Canonical public entrypoints now run under `python -m codey.api_ui` and `python -m codey.tcp_server`, while `cody` remains as a compatibility namespace.
 - Runtime health now reports real dependency state for Docker, provider reachability, and writable memory path.
 - Codey now has a durable task contract with queued task records, task events, and cancellation through both HTTP and TCP.
 - Codey can now attach a workspace path to a task, normalize it to an allowed absolute root, and inspect that workspace through read-only tree, search, file-read, git-metadata, and test-discovery tools.
+- Codey now produces structured fix plans with ordered steps, likely files, risk notes, and explicit approval checkpoints.
+- Approval state is persisted with `plan_approved` and `plan_rejected` task statuses, with full event audit trails.
 - The current Orty `codey` bot is still a planning stub, not yet a real worker.
 
 ### Active Blockers
 
-- Codey now produces read-only bug-triage artifacts, but there is still no supervised planning artifact or approval state for fix work.
+- Codey produces read-only bug-triage artifacts and supervised fix plans, but there is still no write-capable execution loop behind tasks.
 - GitHub repo references are preserved on the task contract, but live read-only inspection currently targets local attached workspaces.
-- There is still no worker execution loop behind tasks, only durable queue/triage/cancel state.
+- Approval checkpoints are recorded but no write/patch capability is enabled yet (Slice 7 work).
 
 ### Next Resume Action
 
-Pause for Checkpoint 2 review. If approved, advance into Slice 6 supervised fix planning while keeping Codey non-writing:
+Pause for Checkpoint 3 review. If approved, advance into Slice 7 bounded write, patch, and verify loop:
 
-1. define a structured plan artifact with likely files, tests, and risk notes
-2. persist approval checkpoints before any write-capable phase exists
-3. keep the next slice read-only/planning-only until operator approval is explicit
+1. add controlled write/apply-diff tools with approval gating
+2. add test, lint, and verification commands inside per-task sandbox workspace
+3. record diffs, command traces, and verification results as task artifacts
+4. ensure failed verification leaves task in reviewable failed state, not fake success
 
 ### Gate To Clear Before Advancing
 
-Slice 5 is not clear until all of the following are true:
+Slice 6 is not clear until all of the following are true:
 
-- the full test suite remains green
-- seeded bug-report triage returns structured output instead of only prose
-- workspace inspection stays read-only and path-bounded
-- no execution or write capability is used during triage
+- the full test suite remains green (93+ tests)
+- seeded bug-report triage returns structured fix plans with ordered steps
+- approval state is persisted with `plan_approved` and `plan_rejected` statuses
+- no write or execution capability is used during planning (read-only confirmed)
+- event audit trails record all planning and approval actions
 
 ### Session Update Rule
 
@@ -65,6 +69,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-15: Slice 6 completed on `codex/slice1-packaging-reliability`; Codey now produces structured fix plans with ordered steps, likely files, risk notes, and explicit approval checkpoints. Approval state is persisted with full event audit trails. Test suite grew to 93 passing tests.
 - 2026-03-15: Slice 4 completed on `codex/slice1-packaging-reliability`; workspace attachment is now normalized on tasks, and read-only inspect/tree/search/read/test-discovery tools are available through both HTTP and TCP with boundary enforcement.
 - 2026-03-15: Slice 3 completed on `codex/slice1-packaging-reliability`; Codey now exposes durable queued task creation, retrieval, event listing, and cancellation through HTTP and TCP, and Checkpoint 1 review is now due.
 - 2026-03-15: Slice 2 completed on `codex/slice1-packaging-reliability`; sandbox non-zero exits now fail honestly, provider outcomes are structured, and health/status report real dependency degradation.

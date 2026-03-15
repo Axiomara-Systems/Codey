@@ -219,6 +219,18 @@ if FastAPI:
         limit: int = 100
 
 
+    class TaskPlanRequest(BaseModel):
+        task_id: str
+
+
+    class PlanApprovalRequest(BaseModel):
+        approved_by: str = "operator"
+
+
+    class PlanRejectionRequest(BaseModel):
+        reason: str = "Plan rejected by operator."
+
+
     @app.get("/health")
     def health() -> dict:
         return status.get_runtime_status()
@@ -326,6 +338,45 @@ if FastAPI:
             return TASK_STORE.get_artifact(task_id, artifact_type)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/plan")
+    def plan_task(task_id: str) -> dict:
+        """Create a supervised fix plan for a triaged task.
+
+        Slice 6: This is read-only planning. No write capability is used.
+        """
+        try:
+            return TASK_STORE.plan_task(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/approve")
+    def approve_plan(task_id: str, body: PlanApprovalRequest) -> dict:
+        """Approve a fix plan for implementation.
+
+        Slice 6: Approval is recorded but no write capability is enabled yet.
+        """
+        try:
+            return TASK_STORE.approve_plan(task_id, approved_by=body.approved_by)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/reject")
+    def reject_plan(task_id: str, body: PlanRejectionRequest) -> dict:
+        """Reject a fix plan and return to triaged state."""
+        try:
+            return TASK_STORE.reject_plan(task_id, reason=body.reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
     @app.post("/workspaces/inspect")

@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 
-from . import triage, workspaces
+from . import planning, triage, workspaces
 
 
 SUPPORTED_TASK_TYPES = {
@@ -168,6 +168,172 @@ class TaskStore:
             created_at=artifact["updated_at"],
         )
         return artifact
+
+    def plan_task(self, task_id: str) -> dict:
+        """Create a supervised fix plan for a triaged task.
+
+        Slice 6: This is read-only planning. No write capability is used.
+        Approval is required before any fix implementation can proceed.
+        """
+        task = self._read_task(task_id)
+        if task.task_type != "bug_report":
+            raise ValueError("only bug_report tasks can be planned")
+        if task.status not in ("triaged", "planned", "plan_rejected"):
+            raise ValueError("task must be triaged before planning")
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot be planned")
+
+        # Get the triage artifact
+        triage_artifact = self.get_artifact(task_id, "bug_triage")
+
+        # Get workspace context if available
+        workspace_context = None
+        if task.workspace_ref:
+            try:
+                workspace_context = workspaces.inspect_workspace(
+                    task.workspace_ref,
+                    allowed_roots=self.allowed_workspace_roots,
+                )
+            except (FileNotFoundError, NotADirectoryError, ValueError):
+                pass  # Plan without workspace context
+
+        # Create the fix plan
+        fix_plan = planning.create_fix_plan(
+            task=asdict(task),
+            triage_artifact=triage_artifact,
+            workspace_context=workspace_context,
+        )
+
+        # Write the plan artifact
+        plan_artifact = self._write_artifact(
+            task.task_id,
+            "fix_plan",
+            asdict(fix_plan),
+        )
+
+        # Update task status
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "planned",
+                "status_reason": "Fix plan created, awaiting approval.",
+                "updated_at": plan_artifact["updated_at"],
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "PLAN_CREATED",
+            "Supervised fix plan created, awaiting operator approval.",
+            {
+                "status": updated.status,
+                "plan_id": fix_plan.plan_id,
+                "confidence": fix_plan.confidence,
+                "complexity": fix_plan.estimated_complexity,
+                "step_count": len(fix_plan.ordered_steps),
+                "read_only": True,
+                "requires_approval": True,
+            },
+            created_at=plan_artifact["updated_at"],
+        )
+        return plan_artifact
+
+    def approve_plan(self, task_id: str, approved_by: str = "operator") -> dict:
+        """Approve a fix plan for implementation.
+
+        Slice 6: Approval is recorded but no write capability is enabled yet.
+        This is a checkpoint before entering write-capable phases.
+        """
+        task = self._read_task(task_id)
+        if task.status not in ("planned", "plan_approved", "plan_rejected"):
+            raise ValueError("task must have a plan before approval")
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot be approved")
+
+        # Get the plan artifact
+        fix_plan = self.get_artifact(task_id, "fix_plan")
+        payload = fix_plan.get("payload", {})
+
+        # Update approval status in the plan
+        updated_plan = {
+            **payload,
+            "approval_status": "approved",
+            "approved_by": approved_by,
+            "approved_at": _now_ms(),
+        }
+        self._write_artifact(task.task_id, "fix_plan", updated_plan)
+
+        # Update task status
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "plan_approved",
+                "status_reason": f"Fix plan approved by {approved_by}.",
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "PLAN_APPROVED",
+            f"Fix plan approved by {approved_by}.",
+            {
+                "status": updated.status,
+                "approved_by": approved_by,
+                "plan_id": payload.get("plan_id"),
+                "next_phase": "write_capable_execution",
+                "note": "Write capability not yet enabled in Slice 6.",
+            },
+            created_at=now,
+        )
+        return asdict(updated)
+
+    def reject_plan(self, task_id: str, reason: str = "Plan rejected by operator.") -> dict:
+        """Reject a fix plan and return to triaged state."""
+        task = self._read_task(task_id)
+        if task.status not in ("planned", "plan_approved", "plan_rejected"):
+            raise ValueError("task must have a plan before rejection")
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot be rejected")
+
+        # Get the plan artifact
+        fix_plan = self.get_artifact(task_id, "fix_plan")
+        payload = fix_plan.get("payload", {})
+
+        # Update rejection status in the plan
+        updated_plan = {
+            **payload,
+            "approval_status": "rejected",
+            "rejected_by": "operator",
+            "rejected_at": _now_ms(),
+            "rejection_reason": reason,
+        }
+        self._write_artifact(task.task_id, "fix_plan", updated_plan)
+
+        # Update task status
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "plan_rejected",
+                "status_reason": reason,
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "PLAN_REJECTED",
+            reason,
+            {
+                "status": updated.status,
+                "plan_id": payload.get("plan_id"),
+                "can_replan": True,
+            },
+            created_at=now,
+        )
+        return asdict(updated)
 
     def list_artifacts(self, task_id: str) -> list[dict]:
         self._ensure_task_exists(task_id)
