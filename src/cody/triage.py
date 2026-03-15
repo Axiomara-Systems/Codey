@@ -384,14 +384,14 @@ def _collect_workspace_context(
             lowered = path.lower()
             if _path_is_noise(path):
                 continue
-            if any(term in lowered for term in file_terms) and path not in seen_files:
+            if any(term in lowered for term in file_terms) and _is_code_candidate(path) and path not in seen_files:
                 related_files.append((_path_priority(path), path))
                 seen_files.add(path)
         for path in tests["tests"]:
             lowered = path.lower()
             if _path_is_noise(path):
                 continue
-            if any(term in lowered for term in file_terms) and path not in seen_tests:
+            if any(term in lowered for term in file_terms) and _is_code_candidate(path) and path not in seen_tests:
                 relevant_tests.append((_path_priority(path), path))
                 seen_tests.add(path)
         for term in spec["search_terms"][:3]:
@@ -405,7 +405,7 @@ def _collect_workspace_context(
                 path = match["path"]
                 if _path_is_noise(path):
                     continue
-                if path not in seen_files:
+                if _is_code_candidate(path) and path not in seen_files:
                     related_files.append((_path_priority(path), path))
                     seen_files.add(path)
     sorted_related_files = [path for _, path in sorted(related_files, key=lambda item: (item[0], item[1]))]
@@ -586,6 +586,11 @@ def _path_is_noise(path: str) -> bool:
     lowered = path.lower().replace("\\", "/")
     parts = [part for part in lowered.split("/") if part]
     return any(part in NOISE_PATH_SEGMENTS for part in parts)
+
+
+def _is_code_candidate(path: str) -> bool:
+    lowered = path.lower().replace("\\", "/")
+    return lowered.endswith((".kt", ".java", ".py", ".cpp", ".c", ".h", ".ts", ".tsx", ".js", ".jsx"))
 
 
 def _path_priority(path: str) -> int:
