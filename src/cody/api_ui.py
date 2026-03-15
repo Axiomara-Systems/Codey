@@ -3,7 +3,7 @@
 import logging
 import textwrap
 
-from . import config, llm, sandbox, status
+from . import config, llm, sandbox, status, tasks
 
 # Configure logging to see LLM routing details
 logging.basicConfig(
@@ -21,14 +21,17 @@ def _build_router() -> llm.LLMRouter:
 
 
 ROUTER = _build_router()
+TASK_STORE = tasks.TaskStore(config.DEFAULT_SETTINGS.task_store_path)
 
 try:
     from fastapi import FastAPI
+    from fastapi import HTTPException
     from fastapi.responses import HTMLResponse
     from pydantic import BaseModel
 except ImportError:
     FastAPI = None
     HTMLResponse = None
+    HTTPException = Exception
     BaseModel = object
 
 
@@ -157,6 +160,24 @@ if FastAPI:
         language: str = "python"
 
 
+    class TaskCreateRequest(BaseModel):
+        task_type: str
+        source_product: str = "unknown"
+        title: str
+        description: str = ""
+        conversation_id: str = ""
+        workspace_ref: str = ""
+        repo_ref: str = ""
+        attachments: list[str] = []
+        priority: str = "normal"
+        approval_mode: str = "manual"
+        requested_by_client_id: str
+
+
+    class TaskCancelRequest(BaseModel):
+        reason: str = "Cancelled by operator."
+
+
     @app.get("/health")
     def health() -> dict:
         return status.get_runtime_status()
@@ -191,6 +212,52 @@ if FastAPI:
             return {"ok": False, "error": "unsupported_language", "message": "Only Python is supported"}
         result = sandbox.run_python_in_docker(body.code)
         return result
+
+
+    @app.post("/tasks")
+    def create_task(body: TaskCreateRequest) -> dict:
+        try:
+            return TASK_STORE.create_task(
+                {
+                    "task_type": body.task_type,
+                    "source_product": body.source_product,
+                    "title": body.title,
+                    "description": body.description,
+                    "conversation_id": body.conversation_id,
+                    "workspace_ref": body.workspace_ref,
+                    "repo_ref": body.repo_ref,
+                    "attachments": body.attachments,
+                    "priority": body.priority,
+                    "approval_mode": body.approval_mode,
+                    "requested_by_client_id": body.requested_by_client_id,
+                }
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.get("/tasks/{task_id}")
+    def get_task(task_id: str) -> dict:
+        try:
+            return TASK_STORE.get_task(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @app.get("/tasks/{task_id}/events")
+    def get_task_events(task_id: str, limit: int = 100) -> list[dict]:
+        try:
+            return TASK_STORE.list_events(task_id, limit=limit)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/cancel")
+    def cancel_task(task_id: str, body: TaskCancelRequest) -> dict:
+        try:
+            return TASK_STORE.cancel_task(task_id, reason=body.reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 else:
     app = None
 

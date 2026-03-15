@@ -1,7 +1,10 @@
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from cody.api_ui import render_chat_page
+from cody.tasks import TaskStore
 
 
 class APIUITests(unittest.TestCase):
@@ -62,6 +65,45 @@ class APIUITests(unittest.TestCase):
         self.assertIn("phase_1", result)
         self.assertIn("phase_2", result)
         self.assertIn("phase_3", result)
+
+    def test_task_endpoints_support_bug_report_lifecycle(self):
+        from cody.api_ui import (
+            TaskCancelRequest,
+            TaskCreateRequest,
+            cancel_task,
+            create_task,
+            get_task,
+            get_task_events,
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = TaskStore(Path(temp_dir))
+
+            with patch("cody.api_ui.TASK_STORE", store):
+                created = create_task(
+                    TaskCreateRequest(
+                        task_type="bug_report",
+                        source_product="alfred",
+                        title="Wake word dropped command",
+                        description="Observed in background wake flow.",
+                        requested_by_client_id="orty-client",
+                        repo_ref="ortluk/Alfred",
+                    )
+                )
+                self.assertEqual(created["status"], "queued")
+                self.assertEqual(created["task_type"], "bug_report")
+
+                fetched = get_task(created["task_id"])
+                self.assertEqual(fetched["title"], "Wake word dropped command")
+
+                events = get_task_events(created["task_id"])
+                self.assertEqual(events[0]["event_type"], "TASK_CREATED")
+
+                cancelled = cancel_task(
+                    created["task_id"],
+                    TaskCancelRequest(reason="Operator cancelled"),
+                )
+                self.assertEqual(cancelled["status"], "cancelled")
 
 
 if __name__ == "__main__":

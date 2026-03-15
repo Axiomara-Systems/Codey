@@ -1,9 +1,13 @@
 import json
 import socket
 import threading
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from cody.tcp_server import NDJSONRequestHandler, ThreadedTCPServer, handle_command
+from cody.tasks import TaskStore
 
 
 class StubRouter:
@@ -88,6 +92,42 @@ class TCPProtocolTests(unittest.TestCase):
         self.assertEqual(router_b.calls[0]["recipient"], "tcp-client")
         self.assertEqual(router_a.calls[0]["request_id"], "req-a")
         self.assertEqual(router_b.calls[0]["request_id"], "req-b")
+
+    def test_task_commands_support_bug_report_lifecycle(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = TaskStore(Path(temp_dir))
+            with patch("cody.tcp_server.TASK_STORE", store):
+                created = handle_command(
+                    {
+                        "cmd": "create_task",
+                        "task": {
+                            "task_type": "bug_report",
+                            "source_product": "alfred",
+                            "title": "Bug report from Orty",
+                            "requested_by_client_id": "orty-client",
+                        },
+                    }
+                )
+                self.assertTrue(created["ok"])
+                task_id = created["task"]["task_id"]
+
+                fetched = handle_command({"cmd": "get_task", "task_id": task_id})
+                self.assertTrue(fetched["ok"])
+                self.assertEqual(fetched["task"]["status"], "queued")
+
+                events = handle_command({"cmd": "list_task_events", "task_id": task_id})
+                self.assertTrue(events["ok"])
+                self.assertEqual(events["events"][0]["event_type"], "TASK_CREATED")
+
+                cancelled = handle_command(
+                    {
+                        "cmd": "cancel_task",
+                        "task_id": task_id,
+                        "reason": "Paused by Orty",
+                    }
+                )
+                self.assertTrue(cancelled["ok"])
+                self.assertEqual(cancelled["task"]["status"], "cancelled")
 
 
 if __name__ == "__main__":

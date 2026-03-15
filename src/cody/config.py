@@ -14,6 +14,7 @@ class Settings:
     tcp_host: str = "0.0.0.0"
     tcp_port: int = 8888
     long_term_memory_path: str = "data/long_term_memory.json"
+    task_store_path: str = "data/tasks"
 
     # All point to local Ollama server (configurable via environment variables)
     ollama_intent_url: str = None  # type: ignore

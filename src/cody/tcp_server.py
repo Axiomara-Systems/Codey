@@ -4,7 +4,7 @@ import json
 import socketserver
 import uuid
 
-from . import config, llm, sandbox, status
+from . import config, llm, sandbox, status, tasks
 
 
 def _build_router() -> llm.LLMRouter:
@@ -13,6 +13,9 @@ def _build_router() -> llm.LLMRouter:
         primary_client=llm.OllamaClient(config.DEFAULT_SETTINGS.ollama_primary_url),
         fallback_client=llm.OllamaClient(config.DEFAULT_SETTINGS.ollama_fallback_url),
     )
+
+
+TASK_STORE = tasks.TaskStore(config.DEFAULT_SETTINGS.task_store_path)
 
 
 def handle_command(
@@ -40,6 +43,41 @@ def handle_command(
         return {"ok": True, "status": status.get_phase_2_status()}
     if cmd == "get_phase_3_status":
         return {"ok": True, "status": status.get_phase_3_status()}
+    if cmd == "create_task":
+        try:
+            task = TASK_STORE.create_task(payload.get("task", {}))
+        except ValueError as exc:
+            return {"ok": False, "error": "invalid_task_request", "message": str(exc)}
+        return {"ok": True, "task": task}
+    if cmd == "get_task":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        try:
+            task = TASK_STORE.get_task(task_id)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        return {"ok": True, "task": task}
+    if cmd == "list_task_events":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        limit = int(payload.get("limit", 100))
+        try:
+            events = TASK_STORE.list_events(task_id, limit=limit)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        return {"ok": True, "events": events}
+    if cmd == "cancel_task":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        reason = str(payload.get("reason", "Cancelled by operator.")).strip() or "Cancelled by operator."
+        try:
+            task = TASK_STORE.cancel_task(task_id, reason=reason)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        return {"ok": True, "task": task}
     return {"ok": False, "error": "unknown_command"}
 
 

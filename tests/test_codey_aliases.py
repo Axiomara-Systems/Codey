@@ -3,6 +3,7 @@ import unittest
 from codey.api_ui import render_chat_page
 from codey.runtime import resolve_data_path
 from codey.tcp_server import handle_command
+from codey.tasks import TaskStore
 
 
 class CodeyAliasTests(unittest.TestCase):
@@ -17,6 +18,10 @@ class CodeyAliasTests(unittest.TestCase):
     def test_canonical_runtime_module_exposes_path_resolution(self):
         result = resolve_data_path("data/long_term_memory.json")
         self.assertTrue(str(result).endswith("data\\long_term_memory.json") or str(result).endswith("data/long_term_memory.json"))
+
+    def test_canonical_tasks_module_exposes_task_store(self):
+        store = TaskStore("data/test-tasks")
+        self.assertIsNotNone(store)
 
 
 if __name__ == "__main__":

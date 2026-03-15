@@ -13,11 +13,11 @@ Use this section as the single resume point after each working session.
 - Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
 - Current slice: Slice 3 - Stable Orty-to-Codey Task Contract
-- Slice status: Ready to start
-- Last green slice: Slice 2 - Truthful Runtime Core
+- Slice status: Green - Checkpoint 1 review pending
+- Last green slice: Slice 3 - Stable Orty-to-Codey Task Contract
 - Last yellow slice: none
 - Last red slice: none
-- Next operator checkpoint: After Slice 3 - first go/no-go on stable Orty task contract
+- Next operator checkpoint: Checkpoint 1 due now - review Slice 3 before Slice 4
 
 ### Current Reality
 
@@ -25,31 +25,31 @@ Use this section as the single resume point after each working session.
 - Fresh-venv editable install and root `pytest -q` now work without manual `PYTHONPATH`.
 - Canonical public entrypoints now run under `python -m codey.api_ui` and `python -m codey.tcp_server`, while `cody` remains as a compatibility namespace.
 - Runtime health now reports real dependency state for Docker, provider reachability, and writable memory path.
+- Codey now has a durable task contract with queued task records, task events, and cancellation through both HTTP and TCP.
 - The current Orty `codey` bot is a planning stub, not yet a real worker.
 
 ### Active Blockers
 
-- There is still no stable task API for Orty to create, observe, and cancel real Codey work.
-- Repo/workspace attachment is not implemented yet, so task context cannot be grounded to a codebase.
-- Runtime truthfulness is improved, but there is still no durable task/event store for supervised orchestration.
+- Checkpoint 1 operator review is required before moving into repo-attached task work.
+- Repo/workspace attachment is still only metadata on the task contract; Codey does not inspect repos yet.
+- There is still no worker execution loop behind tasks, only durable queue/cancel state.
 
 ### Next Resume Action
 
-Start Slice 3 by establishing the first stable Orty-to-Codey task contract:
+Review Slice 3 at Checkpoint 1, then decide whether to continue into Slice 4:
 
-1. add `create task`, `get task`, `list events`, and `cancel task`
-2. define `bug_report` as the first structured task type
-3. add durable task records and event history
-4. make HTTP and TCP return task state, not only free-form chat replies
+1. confirm the current task contract is good enough for Orty integration
+2. decide go / no-go for repo and workspace attachment work
+3. if approved, start Slice 4 with read-only repo inspection and path-boundary enforcement
 
 ### Gate To Clear Before Advancing
 
-Slice 3 is not green until all of the following are true:
+Checkpoint 1 is not clear until all of the following are true:
 
-- integration tests can submit a bug report task and receive a task id
-- polling and event retrieval return deterministic task states
-- cancelled tasks stop cleanly and record that state
-- the task contract is stable enough for Checkpoint 1 review
+- Slice 3 remains green in tests
+- the task contract shape is acceptable for Orty to call
+- the current queued/cancelled lifecycle is acceptable as the pre-worker baseline
+- operator review approves moving into Slice 4
 
 ### Session Update Rule
 
@@ -64,6 +64,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-15: Slice 3 completed on `codex/slice1-packaging-reliability`; Codey now exposes durable queued task creation, retrieval, event listing, and cancellation through HTTP and TCP, and Checkpoint 1 review is now due.
 - 2026-03-15: Slice 2 completed on `codex/slice1-packaging-reliability`; sandbox non-zero exits now fail honestly, provider outcomes are structured, and health/status report real dependency degradation.
 - 2026-03-14: Slice 1 completed on `codex/slice1-packaging-reliability`; fresh-venv editable install, root `pytest`, and canonical `codey` startup entrypoints are now working.
 - 2026-03-14: Initial Codey review completed, first roadmap written, slice workflow added, and Slice 1 chosen as the starting point.
