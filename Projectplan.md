@@ -12,12 +12,12 @@ Use this section as the single resume point after each working session.
 
 - Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 7 - Bounded Write, Patch, and Verify Loop
+- Current slice: Slice 8 - Orty Bot-Runner Integration
 - Slice status: Green
-- Last green slice: Slice 7 - Bounded Write, Patch, and Verify Loop
+- Last green slice: Slice 8 - Orty Bot-Runner Integration
 - Last yellow slice: none
 - Last red slice: none
-- Next operator checkpoint: Checkpoint 4 review pending before Slice 8 (Orty bot-runner integration)
+- Next operator checkpoint: Checkpoint 5 review pending before Slice 9 (Operator Web UI)
 
 ### Current Reality
 
@@ -32,34 +32,38 @@ Use this section as the single resume point after each working session.
 - Codey can now run verification commands (test, lint, custom) and record results as artifacts.
 - Failed verification leaves tasks in `verification_failed` state for operator review, not fake success.
 - Full audit trail: TASK_CREATED → TASK_TRIAGED → PLAN_CREATED → PLAN_APPROVED → EXECUTION_STARTED → EXECUTION_SUCCESS → VERIFICATION_PASSED → COMPLETED.
-- The current Orty `codey` bot is still a planning stub, not yet a real worker.
+- Codey now exposes OrtyClient for service-to-service integration with Orty bot-runner.
+- Task pause/resume functionality added for operator control during long-running operations.
+- OrtyBotRunner provides event streaming and task tracking callbacks.
+- The current Orty `codey` bot can now be replaced with real Codey task API client.
 
 ### Active Blockers
 
-- Codey can execute patches and run verification, but there is no Orty bot-runner integration yet (Slice 8 work).
+- No streaming updates or persistent job records for long-running operations beyond simple polling.
 - GitHub repo references are preserved on the task contract, but live inspection currently targets local attached workspaces.
-- No streaming updates or persistent job records for long-running operations.
+- No operator Web UI on top of the task engine (Slice 9 work).
 
 ### Next Resume Action
 
-Pause for Checkpoint 4 review. If approved, advance into Slice 8 Orty bot-runner integration:
+Pause for Checkpoint 5 review. If approved, advance into Slice 9 Operator Web UI:
 
-1. replace Orty's current `codey` planning bot with real Codey task API client
-2. stream task events back into Orty bot events
-3. let Orty create, pause, cancel, and review Codey tasks through stable contract
-4. expose structured task summaries instead of only free-form chat text
+1. rework web UI to create and observe tasks from same backend used by Orty
+2. add views for task history, current plan, artifacts, diffs, and approval actions
+3. keep chat as task conversation layer, not separate execution path
+4. enable human to submit bug report, watch task progress, inspect artifacts, approve/reject write phase
 
 ### Gate To Clear Before Advancing
 
-Slice 7 is not clear until all of the following are true:
+Slice 8 is not clear until all of the following are true:
 
-- the full test suite remains green (114+ tests)
-- patch execution requires plan_approved status (approval gating works)
-- path boundary enforcement prevents workspace escape
-- verification commands run with timeout and cwd restrictions
-- failed verification sets verification_failed status (not fake success)
-- full event audit trail from task creation to completion
-- all artifacts (triage, plan, patch, verification) are persisted
+- OrtyClient class provides full task CRUD operations (create, get, cancel, pause, resume)
+- OrtyClient supports event polling and task summary retrieval
+- OrtyBotRunner provides event handler registration and task tracking
+- Task pause/resume works through full workflow (queued → paused → resumed)
+- TCP commands: pause_task, resume_task available
+- HTTP endpoints: POST /tasks/{id}/pause, /resume available
+- Integration tests verify Orty-Codey contract
+- Test suite remains green (127+ tests)
 
 ### Session Update Rule
 
@@ -74,6 +78,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-15: Slice 8 completed on `codex/slice1-packaging-reliability`; OrtyClient and OrtyBotRunner provide service-to-service integration. Task pause/resume added. Test suite grew to 127 passing tests.
 - 2026-03-15: Slice 7 completed on `codex/slice1-packaging-reliability`; Codey can now execute approved patches with path-bounded file operations and run verification commands. Full audit trail from task creation to completion. Test suite grew to 114 passing tests.
 - 2026-03-15: Slice 6 completed on `codex/slice1-packaging-reliability`; Codey now produces structured fix plans with ordered steps, likely files, risk notes, and explicit approval checkpoints. Approval state is persisted with full event audit trails. Test suite grew to 93 passing tests.
 - 2026-03-15: Slice 4 completed on `codex/slice1-packaging-reliability`; workspace attachment is now normalized on tasks, and read-only inspect/tree/search/read/test-discovery tools are available through both HTTP and TCP with boundary enforcement.

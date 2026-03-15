@@ -263,6 +263,29 @@ def handle_command(
         except ValueError as exc:
             return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
         return {"ok": True, "artifact": artifact}
+    if cmd == "pause_task":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        reason = str(payload.get("reason", "Paused by operator.")).strip() or "Paused by operator."
+        try:
+            task = TASK_STORE.pause_task(task_id, reason=reason)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        except ValueError as exc:
+            return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
+        return {"ok": True, "task": task}
+    if cmd == "resume_task":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        try:
+            task = TASK_STORE.resume_task(task_id)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        except ValueError as exc:
+            return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
+        return {"ok": True, "task": task}
     return {"ok": False, "error": "unknown_command"}
 
 

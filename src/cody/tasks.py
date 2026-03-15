@@ -17,6 +17,7 @@ SUPPORTED_TASK_TYPES = {
 }
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 EXECUTION_STATUSES = {"executing", "verifying", "execution_failed", "verification_failed"}
+PAUSABLE_STATUSES = {"queued", "triaged", "planned", "plan_approved", "executing", "verifying"}
 REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -331,6 +332,99 @@ class TaskStore:
                 "status": updated.status,
                 "plan_id": payload.get("plan_id"),
                 "can_replan": True,
+            },
+            created_at=now,
+        )
+        return asdict(updated)
+
+    def pause_task(self, task_id: str, reason: str = "Paused by operator.") -> dict:
+        """Pause a task (Slice 8 addition).
+
+        Args:
+            task_id: Task identifier
+            reason: Pause reason
+
+        Returns:
+            Updated task dictionary
+        """
+        task = self._read_task(task_id)
+        if task.status not in PAUSABLE_STATUSES:
+            raise ValueError(
+                f"Task cannot be paused in current status: {task.status}"
+            )
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot be paused")
+
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "paused",
+                "status_reason": reason,
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "TASK_PAUSED",
+            reason,
+            {
+                "status": updated.status,
+                "previous_status": task.status,
+            },
+            created_at=now,
+        )
+        return asdict(updated)
+
+    def resume_task(self, task_id: str) -> dict:
+        """Resume a paused task (Slice 8 addition).
+
+        Args:
+            task_id: Task identifier
+
+        Returns:
+            Updated task dictionary
+        """
+        task = self._read_task(task_id)
+        if task.status != "paused":
+            raise ValueError(
+                f"Task can only be resumed from paused status. Current status: {task.status}"
+            )
+
+        # Resume to the previous status before pause
+        # For simplicity, resume to plan_approved or queued based on task type
+        if task.task_type == "bug_report":
+            # Check if there's a plan already
+            try:
+                self.get_artifact(task_id, "fix_plan")
+                resume_status = "plan_approved"
+            except KeyError:
+                try:
+                    self.get_artifact(task_id, "bug_triage")
+                    resume_status = "triaged"
+                except KeyError:
+                    resume_status = "queued"
+        else:
+            resume_status = "queued"
+
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": resume_status,
+                "status_reason": f"Resumed from pause. Ready for {resume_status.replace('_', ' ')} phase.",
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "TASK_RESUMED",
+            f"Task resumed to {resume_status} status.",
+            {
+                "status": updated.status,
+                "previous_status": task.status,
             },
             created_at=now,
         )

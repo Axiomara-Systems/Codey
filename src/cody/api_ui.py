@@ -242,6 +242,14 @@ if FastAPI:
         timeout_seconds: int = 60
 
 
+    class PauseTaskRequest(BaseModel):
+        reason: str = "Paused by operator."
+
+
+    class ResumeTaskRequest(BaseModel):
+        pass
+
+
     @app.get("/health")
     def health() -> dict:
         return status.get_runtime_status()
@@ -418,6 +426,28 @@ if FastAPI:
                 cwd=body.cwd,
                 timeout_seconds=body.timeout_seconds,
             )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/pause")
+    def pause_task(task_id: str, body: PauseTaskRequest) -> dict:
+        """Pause a task (Slice 8: Orty integration)."""
+        try:
+            return TASK_STORE.pause_task(task_id, reason=body.reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/resume")
+    def resume_task(task_id: str, body: ResumeTaskRequest) -> dict:
+        """Resume a paused task (Slice 8: Orty integration)."""
+        try:
+            return TASK_STORE.resume_task(task_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
