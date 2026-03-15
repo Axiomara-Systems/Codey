@@ -99,7 +99,10 @@ class APIUITests(unittest.TestCase):
             cancel_task,
             create_task,
             get_task,
+            get_task_artifact,
             get_task_events,
+            list_task_artifacts,
+            triage_task,
         )
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -114,6 +117,7 @@ class APIUITests(unittest.TestCase):
                         description="Observed in background wake flow.",
                         requested_by_client_id="orty-client",
                         repo_ref="ortluk/Alfred",
+                        task_payload={"build_version": "1.0.0-beta"},
                     )
                 )
                 self.assertEqual(created["status"], "queued")
@@ -124,6 +128,15 @@ class APIUITests(unittest.TestCase):
 
                 events = get_task_events(created["task_id"])
                 self.assertEqual(events[0]["event_type"], "TASK_CREATED")
+
+                artifact = triage_task(created["task_id"])
+                self.assertEqual(artifact["artifact_type"], "bug_triage")
+
+                artifacts = list_task_artifacts(created["task_id"])
+                self.assertEqual(artifacts[0]["artifact_type"], "bug_triage")
+
+                stored = get_task_artifact(created["task_id"], "bug_triage")
+                self.assertEqual(stored["artifact_type"], "bug_triage")
 
                 cancelled = cancel_task(
                     created["task_id"],

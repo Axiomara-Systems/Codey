@@ -90,6 +90,38 @@ def handle_command(
         except KeyError:
             return {"ok": False, "error": "task_not_found"}
         return {"ok": True, "task": task}
+    if cmd == "triage_task":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        try:
+            artifact = TASK_STORE.triage_task(task_id)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        except ValueError as exc:
+            return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
+        return {"ok": True, "artifact": artifact}
+    if cmd == "list_task_artifacts":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        try:
+            artifacts = TASK_STORE.list_artifacts(task_id)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        return {"ok": True, "artifacts": artifacts}
+    if cmd == "get_task_artifact":
+        task_id = str(payload.get("task_id", "")).strip()
+        artifact_type = str(payload.get("artifact_type", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        if not artifact_type:
+            return {"ok": False, "error": "missing_artifact_type"}
+        try:
+            artifact = TASK_STORE.get_artifact(task_id, artifact_type)
+        except KeyError:
+            return {"ok": False, "error": "artifact_not_found"}
+        return {"ok": True, "artifact": artifact}
     if cmd == "inspect_workspace":
         try:
             return {"ok": True, "workspace": workspaces.inspect_workspace(str(payload.get("workspace_ref", "")))}

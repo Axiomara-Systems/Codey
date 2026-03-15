@@ -12,12 +12,12 @@ Use this section as the single resume point after each working session.
 
 - Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 4 - Workspace and Repo Attachment
+- Current slice: Slice 5 - Bug Triage Specialist Mode
 - Slice status: Green
-- Last green slice: Slice 4 - Workspace and Repo Attachment
+- Last green slice: Slice 5 - Bug Triage Specialist Mode
 - Last yellow slice: none
 - Last red slice: none
-- Next operator checkpoint: Checkpoint 2 not yet due - Slice 5 may continue while Codey remains read-only
+- Next operator checkpoint: Checkpoint 2 review pending before Slice 6
 
 ### Current Reality
 
@@ -31,17 +31,17 @@ Use this section as the single resume point after each working session.
 
 ### Active Blockers
 
-- Bug reports are still just queued work items; Codey does not yet transform them into structured triage output.
+- Codey now produces read-only bug-triage artifacts, but there is still no supervised planning artifact or approval state for fix work.
 - GitHub repo references are preserved on the task contract, but live read-only inspection currently targets local attached workspaces.
-- There is still no worker execution loop behind tasks, only durable queue/cancel state.
+- There is still no worker execution loop behind tasks, only durable queue/triage/cancel state.
 
 ### Next Resume Action
 
-Advance into Slice 5 bug-triage mode while keeping Codey strictly read-only:
+Pause for Checkpoint 2 review. If approved, advance into Slice 6 supervised fix planning while keeping Codey non-writing:
 
-1. define a structured triage artifact for incoming bug-report tasks
-2. use workspace inspection tools to gather evidence without writes
-3. add golden bug-report tests and keep the slice read-only end to end
+1. define a structured plan artifact with likely files, tests, and risk notes
+2. persist approval checkpoints before any write-capable phase exists
+3. keep the next slice read-only/planning-only until operator approval is explicit
 
 ### Gate To Clear Before Advancing
 

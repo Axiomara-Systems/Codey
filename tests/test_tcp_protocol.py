@@ -145,6 +145,24 @@ class TCPProtocolTests(unittest.TestCase):
                 self.assertTrue(events["ok"])
                 self.assertEqual(events["events"][0]["event_type"], "TASK_CREATED")
 
+                triaged = handle_command({"cmd": "triage_task", "task_id": task_id})
+                self.assertTrue(triaged["ok"])
+                self.assertEqual(triaged["artifact"]["artifact_type"], "bug_triage")
+
+                artifacts = handle_command({"cmd": "list_task_artifacts", "task_id": task_id})
+                self.assertTrue(artifacts["ok"])
+                self.assertEqual(artifacts["artifacts"][0]["artifact_type"], "bug_triage")
+
+                artifact = handle_command(
+                    {
+                        "cmd": "get_task_artifact",
+                        "task_id": task_id,
+                        "artifact_type": "bug_triage",
+                    }
+                )
+                self.assertTrue(artifact["ok"])
+                self.assertEqual(artifact["artifact"]["artifact_type"], "bug_triage")
+
                 cancelled = handle_command(
                     {
                         "cmd": "cancel_task",

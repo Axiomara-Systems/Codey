@@ -181,6 +181,7 @@ if FastAPI:
         workspace_ref: str = ""
         repo_ref: str = ""
         attachments: list[str] = []
+        task_payload: dict = {}
         priority: str = "normal"
         approval_mode: str = "manual"
         requested_by_client_id: str
@@ -267,6 +268,7 @@ if FastAPI:
                     "workspace_ref": body.workspace_ref,
                     "repo_ref": body.repo_ref,
                     "attachments": body.attachments,
+                    "task_payload": body.task_payload,
                     "priority": body.priority,
                     "approval_mode": body.approval_mode,
                     "requested_by_client_id": body.requested_by_client_id,
@@ -296,6 +298,32 @@ if FastAPI:
     def cancel_task(task_id: str, body: TaskCancelRequest) -> dict:
         try:
             return TASK_STORE.cancel_task(task_id, reason=body.reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/triage")
+    def triage_task(task_id: str) -> dict:
+        try:
+            return TASK_STORE.triage_task(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.get("/tasks/{task_id}/artifacts")
+    def list_task_artifacts(task_id: str) -> list[dict]:
+        try:
+            return TASK_STORE.list_artifacts(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @app.get("/tasks/{task_id}/artifacts/{artifact_type}")
+    def get_task_artifact(task_id: str, artifact_type: str) -> dict:
+        try:
+            return TASK_STORE.get_artifact(task_id, artifact_type)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

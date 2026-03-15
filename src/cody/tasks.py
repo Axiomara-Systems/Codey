@@ -1,13 +1,13 @@
-"""Durable task and event storage for supervised Codey work."""
+"""Durable task, event, and artifact storage for supervised Codey work."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 import re
 import time
 import uuid
 
-from . import workspaces
+from . import triage, workspaces
 
 
 SUPPORTED_TASK_TYPES = {
@@ -37,6 +37,7 @@ class CodeyTask:
     status_reason: str
     created_at: int
     updated_at: int
+    task_payload: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ class TaskStore:
             status_reason="Awaiting worker assignment.",
             created_at=now,
             updated_at=now,
+            task_payload=normalized["task_payload"],
         )
         self._write_task(task)
         self._append_event(
@@ -132,6 +134,67 @@ class TaskStore:
         )
         return asdict(updated)
 
+    def triage_task(self, task_id: str) -> dict:
+        task = self._read_task(task_id)
+        if task.task_type != "bug_report":
+            raise ValueError("only bug_report tasks can be triaged")
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot be triaged")
+
+        artifact_payload = triage.triage_bug_report(
+            asdict(task),
+            allowed_workspace_roots=self.allowed_workspace_roots,
+        )
+        artifact = self._write_artifact(task.task_id, "bug_triage", artifact_payload)
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "triaged",
+                "status_reason": "Read-only bug triage artifact ready for review.",
+                "updated_at": artifact["updated_at"],
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "TASK_TRIAGED",
+            "Read-only bug triage artifact ready for review.",
+            {
+                "status": updated.status,
+                "artifact_type": artifact["artifact_type"],
+                "confidence": artifact_payload["confidence"],
+                "read_only": True,
+            },
+            created_at=artifact["updated_at"],
+        )
+        return artifact
+
+    def list_artifacts(self, task_id: str) -> list[dict]:
+        self._ensure_task_exists(task_id)
+        artifacts_dir = self._artifacts_dir(task_id)
+        if not artifacts_dir.exists():
+            return []
+
+        artifacts: list[dict] = []
+        for path in sorted(artifacts_dir.glob("*.json")):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            artifacts.append(
+                {
+                    "artifact_id": data["artifact_id"],
+                    "artifact_type": data["artifact_type"],
+                    "created_at": data["created_at"],
+                    "updated_at": data["updated_at"],
+                }
+            )
+        return artifacts
+
+    def get_artifact(self, task_id: str, artifact_type: str) -> dict:
+        self._ensure_task_exists(task_id)
+        path = self._artifact_path(task_id, artifact_type)
+        if not path.exists():
+            raise KeyError(f"artifact '{artifact_type}' not found for task '{task_id}'")
+        return json.loads(path.read_text(encoding="utf-8"))
+
     def _normalize_payload(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("task payload must be an object")
@@ -150,6 +213,9 @@ class TaskStore:
         attachments = payload.get("attachments") or []
         if not isinstance(attachments, list):
             raise ValueError("attachments must be a list")
+        task_payload = payload.get("task_payload") or {}
+        if not isinstance(task_payload, dict):
+            raise ValueError("task_payload must be an object")
 
         workspace_ref = str(payload.get("workspace_ref", "")).strip()
         if workspace_ref:
@@ -163,6 +229,20 @@ class TaskStore:
         if repo_ref and not REPO_REF_PATTERN.match(repo_ref):
             raise ValueError("repo_ref must look like owner/repo")
 
+        normalized_attachments = [str(item).strip() for item in attachments if str(item).strip()]
+        normalized_task_payload = dict(task_payload)
+        if task_type == "bug_report":
+            normalized_task_payload = triage.normalize_bug_report_payload(
+                normalized_task_payload,
+                source_product=str(payload.get("source_product", "unknown")).strip() or "unknown",
+                title=title,
+                description=str(payload.get("description", "")).strip(),
+                conversation_id=str(payload.get("conversation_id", "")).strip(),
+                workspace_ref=workspace_ref,
+                repo_ref=repo_ref,
+                attachments=normalized_attachments,
+            )
+
         return {
             "task_type": task_type,
             "source_product": str(payload.get("source_product", "unknown")).strip() or "unknown",
@@ -171,10 +251,11 @@ class TaskStore:
             "conversation_id": str(payload.get("conversation_id", "")).strip(),
             "workspace_ref": workspace_ref,
             "repo_ref": repo_ref,
-            "attachments": [str(item).strip() for item in attachments if str(item).strip()],
+            "attachments": normalized_attachments,
             "priority": str(payload.get("priority", "normal")).strip() or "normal",
             "approval_mode": str(payload.get("approval_mode", "manual")).strip() or "manual",
             "requested_by_client_id": requested_by,
+            "task_payload": normalized_task_payload,
         }
 
     def _append_event(
@@ -207,7 +288,9 @@ class TaskStore:
         task_path = self._task_path(task_id)
         if not task_path.exists():
             raise KeyError(f"task '{task_id}' not found")
-        return CodeyTask(**json.loads(task_path.read_text(encoding="utf-8")))
+        payload = json.loads(task_path.read_text(encoding="utf-8"))
+        payload.setdefault("task_payload", {})
+        return CodeyTask(**payload)
 
     def _ensure_task_exists(self, task_id: str) -> None:
         self._read_task(task_id)
@@ -217,6 +300,30 @@ class TaskStore:
 
     def _events_path(self, task_id: str) -> Path:
         return self.base_path / task_id / "events.jsonl"
+
+    def _artifacts_dir(self, task_id: str) -> Path:
+        return self.base_path / task_id / "artifacts"
+
+    def _artifact_path(self, task_id: str, artifact_type: str) -> Path:
+        return self._artifacts_dir(task_id) / f"{artifact_type}.json"
+
+    def _write_artifact(self, task_id: str, artifact_type: str, payload: dict) -> dict:
+        path = self._artifact_path(task_id, artifact_type)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        now = _now_ms()
+        existing = {}
+        if path.exists():
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        artifact = {
+            "artifact_id": existing.get("artifact_id", uuid.uuid4().hex),
+            "task_id": task_id,
+            "artifact_type": artifact_type,
+            "created_at": existing.get("created_at", now),
+            "updated_at": now,
+            "payload": payload,
+        }
+        path.write_text(json.dumps(artifact, indent=2, sort_keys=True), encoding="utf-8")
+        return artifact
 
 
 def _now_ms() -> int:

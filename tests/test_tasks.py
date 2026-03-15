@@ -105,6 +105,56 @@ class TaskStoreTests(unittest.TestCase):
                     }
                 )
 
+    def test_bug_report_task_normalizes_payload_and_triage_persists_artifact(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir) / "Alfred"
+            (workspace / "app" / "src" / "main" / "java" / "com" / "alfred" / "data" / "speech").mkdir(
+                parents=True
+            )
+            (workspace / "app" / "src" / "main" / "java" / "com" / "alfred" / "data" / "speech" / "HybridWakeWordDetector.kt").write_text(
+                "class HybridWakeWordDetector",
+                encoding="utf-8",
+            )
+            (workspace / "app" / "src" / "test" / "java" / "com" / "alfred").mkdir(parents=True)
+            (workspace / "app" / "src" / "test" / "java" / "com" / "alfred" / "WakeWordDetectorTest.kt").write_text(
+                "class WakeWordDetectorTest",
+                encoding="utf-8",
+            )
+
+            store = TaskStore(Path(temp_dir) / "tasks", allowed_workspace_roots=[workspace])
+            created = store.create_task(
+                {
+                    "task_type": "bug_report",
+                    "source_product": "alfred",
+                    "title": "Wake word missed first command",
+                    "description": "Background wake heard me but the follow up never landed.",
+                    "workspace_ref": str(workspace),
+                    "requested_by_client_id": "orty-client",
+                    "task_payload": {
+                        "build_version": "1.0.0-beta",
+                        "environment": {"mode": "background wake"},
+                        "reproduction_notes": "Wake Alfred from another app.",
+                    },
+                }
+            )
+
+            self.assertEqual(created["task_payload"]["build_version"], "1.0.0-beta")
+            self.assertEqual(created["task_payload"]["source_product"], "alfred")
+
+            artifact = store.triage_task(created["task_id"])
+            fetched = store.get_task(created["task_id"])
+            artifacts = store.list_artifacts(created["task_id"])
+            stored = store.get_artifact(created["task_id"], "bug_triage")
+
+            self.assertEqual(fetched["status"], "triaged")
+            self.assertEqual(artifact["artifact_type"], "bug_triage")
+            self.assertEqual(artifacts[0]["artifact_type"], "bug_triage")
+            self.assertTrue(stored["payload"]["read_only"])
+            self.assertEqual(
+                stored["payload"]["likely_subsystems"][0]["subsystem_id"],
+                "speech_recognition",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
