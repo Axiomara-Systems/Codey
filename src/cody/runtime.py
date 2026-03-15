@@ -1,6 +1,7 @@
 """Runtime dependency checks for truthful Codey health reporting."""
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import subprocess
 from urllib import error, parse, request
@@ -140,19 +141,133 @@ def check_provider_reachable(
     )
 
 
+def check_model_available(
+    name: str,
+    endpoint: str | None,
+    model: str | None,
+    timeout_seconds: float = 5.0,
+) -> CheckResult:
+    """Check whether a configured Ollama model is available to the provider."""
+
+    if not endpoint:
+        return CheckResult(
+            ok=False,
+            status="unavailable",
+            detail=f"{name} model provider endpoint is not configured.",
+        )
+    if not model:
+        return CheckResult(
+            ok=False,
+            status="unavailable",
+            detail=f"{name} model is not configured.",
+        )
+
+    probe_url = _provider_api_url(endpoint, "/api/show")
+    payload = json.dumps({"model": model}).encode("utf-8")
+    request_obj = request.Request(
+        probe_url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with request.urlopen(request_obj, timeout=timeout_seconds) as response:
+            raw = response.read().decode("utf-8")
+    except error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        detail = _extract_ollama_error(body) or f"{name} model probe returned HTTP {exc.code}."
+        if exc.code in {401, 403}:
+            return CheckResult(
+                ok=False,
+                status="authentication_required",
+                detail=f"{name} model unavailable: {detail}",
+                location=probe_url,
+            )
+        return CheckResult(
+            ok=False,
+            status="unavailable" if exc.code == 404 else "execution_failed",
+            detail=f"{name} model unavailable: {detail}",
+            location=probe_url,
+        )
+    except TimeoutError:
+        return CheckResult(
+            ok=False,
+            status="timeout",
+            detail=f"{name} model probe timed out.",
+            location=probe_url,
+        )
+    except error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError):
+            return CheckResult(
+                ok=False,
+                status="timeout",
+                detail=f"{name} model probe timed out.",
+                location=probe_url,
+            )
+        return CheckResult(
+            ok=False,
+            status="unavailable",
+            detail=f"{name} model provider unreachable: {reason}",
+            location=probe_url,
+        )
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return CheckResult(
+            ok=False,
+            status="execution_failed",
+            detail=f"{name} model probe returned invalid JSON.",
+            location=probe_url,
+        )
+
+    remote_host = data.get("remote_host")
+    remote_model = data.get("remote_model")
+    if remote_host and remote_model:
+        detail = f"{name} model available via {remote_host} ({remote_model})."
+    else:
+        detail = f"{name} model available."
+
+    return CheckResult(
+        ok=True,
+        status="success",
+        detail=detail,
+        location=probe_url,
+    )
+
+
 def get_runtime_health(settings: config.Settings = config.DEFAULT_SETTINGS) -> dict:
     """Get truthful runtime dependency state for the current configuration."""
 
     docker_check = check_docker_available()
     memory_check = check_writable_path(settings.long_term_memory_path)
+    intent_routing_check = CheckResult(
+        ok=True,
+        status="success",
+        detail="Heuristic intent routing is active; no intent model is required for current chat flow.",
+    )
     provider_checks = {
         "intent": check_provider_reachable("intent", settings.ollama_intent_url).to_dict(),
         "primary": check_provider_reachable("primary", settings.ollama_primary_url).to_dict(),
         "fallback": check_provider_reachable("fallback", settings.ollama_fallback_url).to_dict(),
     }
-    ready_for_chat = provider_checks["primary"]["ok"] or provider_checks["fallback"]["ok"]
+    model_checks = {
+        "primary": check_model_available(
+            "primary",
+            settings.ollama_primary_url,
+            settings.primary_model,
+        ).to_dict(),
+        "fallback": check_model_available(
+            "fallback",
+            settings.ollama_fallback_url,
+            settings.fallback_model,
+        ).to_dict(),
+    }
+    ready_for_chat = model_checks["primary"]["ok"] or model_checks["fallback"]["ok"]
     ready_for_execution = docker_check.ok and memory_check.ok
-    overall_ok = ready_for_chat and ready_for_execution and provider_checks["intent"]["ok"]
+    overall_ok = ready_for_chat and ready_for_execution
 
     return {
         "service": "codey",
@@ -162,7 +277,9 @@ def get_runtime_health(settings: config.Settings = config.DEFAULT_SETTINGS) -> d
         "checks": {
             "docker": docker_check.to_dict(),
             "memory_path": memory_check.to_dict(),
+            "intent_routing": intent_routing_check.to_dict(),
             "providers": provider_checks,
+            "models": model_checks,
         },
     }
 
@@ -170,15 +287,35 @@ def get_runtime_health(settings: config.Settings = config.DEFAULT_SETTINGS) -> d
 def _provider_probe_url(endpoint: str) -> str:
     """Convert a configured Ollama endpoint into a lightweight health probe URL."""
 
+    return _provider_api_url(endpoint, "/api/tags")
+
+
+def _provider_api_url(endpoint: str, api_path: str) -> str:
+    """Convert a configured Ollama endpoint into a specific API URL."""
+
     parsed = parse.urlsplit(endpoint)
     path = parsed.path.rstrip("/")
     if path.endswith("/api/generate"):
-        path = f"{path[:-len('/api/generate')]}/api/tags"
+        path = f"{path[:-len('/api/generate')]}{api_path}"
     elif not path or path == "/":
-        path = "/api/tags"
-    elif not path.endswith("/api/tags"):
-        path = f"{path}/api/tags"
+        path = api_path
+    elif not path.endswith(api_path):
+        path = f"{path}{api_path}" if path.startswith("/api/") else f"{path}{api_path}"
 
     return parse.urlunsplit(
         (parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment)
     )
+
+
+def _extract_ollama_error(raw_body: str) -> str | None:
+    """Extract a useful Ollama error message from an HTTP error body."""
+
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError:
+        return raw_body.strip() or None
+
+    error_message = payload.get("error")
+    if isinstance(error_message, str) and error_message.strip():
+        return error_message.strip()
+    return raw_body.strip() or None
