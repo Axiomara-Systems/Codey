@@ -7,6 +7,33 @@ import time
 
 from . import workspaces
 
+NOISE_PATH_SEGMENTS = {
+    ".cxx",
+    ".gradle",
+    "build",
+    "generated",
+    "intermediates",
+    "kapt",
+    "lint-cache",
+}
+BUG_REPORT_NOISE_PREFIXES = (
+    "alfred bug report",
+    "reported at:",
+    "assistant name:",
+    "origin:",
+    "diagnostics",
+    "- app version:",
+    "- package:",
+    "- device:",
+    "- android:",
+    "- orty configured:",
+    "- orty client auth present:",
+    "- orty base url:",
+)
+BUG_REPORT_SECTION_PREFIXES = (
+    "summary:",
+    "recent conversation",
+)
 
 SUBSYSTEMS = {
     "speech_recognition": {
@@ -19,8 +46,10 @@ SUBSYSTEMS = {
             "recognizer",
             "start voice",
             "no voice hits",
+            "voice hits",
             "mic",
             "follow up",
+            "heard me",
         ],
         "file_terms": ["speech", "wake", "recognizer", "listening", "voice"],
         "search_terms": ["wake", "recognizer", "voice", "listening"],
@@ -67,6 +96,8 @@ SUBSYSTEMS = {
             "navigate",
             "maps",
             "ogden",
+            "full address",
+            "address",
         ],
         "file_terms": ["location", "navigation", "maps", "destination", "resolver"],
         "search_terms": ["location", "nearest", "navigation", "maps"],
@@ -82,8 +113,8 @@ SUBSYSTEMS = {
             "report it",
             "email draft",
         ],
-        "file_terms": ["bugreport", "crash", "recovery"],
-        "search_terms": ["bug report", "crash", "report"],
+        "file_terms": ["bugreport", "recovery"],
+        "search_terms": ["bug report", "email draft", "report a bug"],
         "next_step": "Exercise both the email-draft path and the internal-copy path, then compare what metadata actually persists.",
     },
     "orty_integration": {
@@ -98,7 +129,7 @@ SUBSYSTEMS = {
             "auth",
         ],
         "file_terms": ["orty", "gateway", "retrofit", "supervisor", "smart"],
-        "search_terms": ["orty", "fallback", "auth", "smart"],
+        "search_terms": ["orty", "retrofit", "fallback", "auth"],
         "next_step": "Confirm service connectivity, auth state, and provider fallback behavior before chasing UI symptoms.",
     },
     "local_llm_runtime": {
@@ -224,8 +255,7 @@ def triage_bug_report(
     """Produce a structured, read-only bug-triage artifact."""
 
     normalized = dict(task.get("task_payload") or {})
-    text = _combined_text(normalized)
-    ranked = _rank_subsystems(text)
+    ranked = _rank_subsystems(normalized)
     top_candidates = ranked[:3] if ranked else [_fallback_subsystem()]
 
     workspace_context, related_files, relevant_tests, workspace_gap = _collect_workspace_context(
@@ -255,18 +285,38 @@ def triage_bug_report(
     }
 
 
-def _rank_subsystems(text: str) -> list[dict]:
-    ranked: list[dict] = []
+def _rank_subsystems(normalized: dict) -> list[dict]:
+    score_map: dict[str, float] = {}
+    signal_map: dict[str, list[str]] = {}
+    sources = [
+        ("title", normalized.get("title", ""), 4.0),
+        ("description", normalized.get("description", ""), 3.0),
+        ("report_text", _sanitize_bug_report_text(normalized.get("report_text", "")), 2.0),
+        ("logs", _sanitize_bug_report_text(normalized.get("logs", "")), 1.0),
+        ("reproduction_notes", normalized.get("reproduction_notes", ""), 2.0),
+        ("expected_behavior", normalized.get("expected_behavior", ""), 2.0),
+        ("environment", " ".join(str(value) for value in normalized.get("environment", {}).values()), 1.0),
+    ]
+
     for subsystem_id, spec in SUBSYSTEMS.items():
-        hits = [keyword for keyword in spec["keywords"] if keyword in text]
-        if not hits:
-            continue
+        for keyword in spec["keywords"]:
+            for source_name, text, weight in sources:
+                lowered = str(text).lower()
+                if keyword in lowered:
+                    score_map[subsystem_id] = score_map.get(subsystem_id, 0.0) + weight
+                    signal = f"{keyword} ({source_name})"
+                    signal_map.setdefault(subsystem_id, [])
+                    if signal not in signal_map[subsystem_id]:
+                        signal_map[subsystem_id].append(signal)
+
+    ranked: list[dict] = []
+    for subsystem_id, score in score_map.items():
         ranked.append(
             {
                 "subsystem_id": subsystem_id,
-                "label": spec["label"],
-                "score": len(hits),
-                "signals": hits[:6],
+                "label": SUBSYSTEMS[subsystem_id]["label"],
+                "score": round(score, 2),
+                "signals": signal_map.get(subsystem_id, [])[:6],
             }
         )
 
@@ -317,8 +367,8 @@ def _collect_workspace_context(
     ) as exc:
         return None, [], [], str(exc)
 
-    related_files: list[str] = []
-    relevant_tests: list[str] = []
+    related_files: list[tuple[int, str]] = []
+    relevant_tests: list[tuple[int, str]] = []
     seen_files: set[str] = set()
     seen_tests: set[str] = set()
 
@@ -332,13 +382,17 @@ def _collect_workspace_context(
             if entry["type"] != "file":
                 continue
             lowered = path.lower()
+            if _path_is_noise(path):
+                continue
             if any(term in lowered for term in file_terms) and path not in seen_files:
-                related_files.append(path)
+                related_files.append((_path_priority(path), path))
                 seen_files.add(path)
         for path in tests["tests"]:
             lowered = path.lower()
+            if _path_is_noise(path):
+                continue
             if any(term in lowered for term in file_terms) and path not in seen_tests:
-                relevant_tests.append(path)
+                relevant_tests.append((_path_priority(path), path))
                 seen_tests.add(path)
         for term in spec["search_terms"][:3]:
             results = workspaces.search_workspace(
@@ -349,11 +403,14 @@ def _collect_workspace_context(
             )
             for match in results["matches"]:
                 path = match["path"]
+                if _path_is_noise(path):
+                    continue
                 if path not in seen_files:
-                    related_files.append(path)
+                    related_files.append((_path_priority(path), path))
                     seen_files.add(path)
-
-    return workspace_context, related_files[:12], relevant_tests[:8], ""
+    sorted_related_files = [path for _, path in sorted(related_files, key=lambda item: (item[0], item[1]))]
+    sorted_relevant_tests = [path for _, path in sorted(relevant_tests, key=lambda item: (item[0], item[1]))]
+    return workspace_context, sorted_related_files[:12], sorted_relevant_tests[:8], ""
 
 
 def _compute_confidence(
@@ -499,17 +556,41 @@ def _normalize_multiline(value) -> str:
     return str(value).strip()
 
 
-def _combined_text(normalized: dict) -> str:
-    parts = [
-        normalized.get("title", ""),
-        normalized.get("description", ""),
-        normalized.get("report_text", ""),
-        normalized.get("logs", ""),
-        normalized.get("reproduction_notes", ""),
-        normalized.get("expected_behavior", ""),
-        " ".join(f"{key} {value}" for key, value in normalized.get("environment", {}).items()),
-    ]
-    return " \n ".join(part.lower() for part in parts if part).lower()
+def _sanitize_bug_report_text(text: str) -> str:
+    cleaned: list[str] = []
+    for raw_line in str(text).splitlines():
+        line = raw_line.strip()
+        lowered = line.lower()
+        if not line:
+            continue
+        if lowered.startswith(BUG_REPORT_NOISE_PREFIXES):
+            continue
+        if lowered.startswith(BUG_REPORT_SECTION_PREFIXES):
+            if lowered.startswith("summary:"):
+                cleaned.append(line.split(":", 1)[1].strip())
+            continue
+        if lowered.startswith("- user:") or lowered.startswith("- assistant:"):
+            cleaned.append(line.split(":", 1)[1].strip())
+            continue
+        cleaned.append(line)
+    return "\n".join(cleaned)
+
+
+def _path_is_noise(path: str) -> bool:
+    lowered = path.lower().replace("\\", "/")
+    parts = [part for part in lowered.split("/") if part]
+    return any(part in NOISE_PATH_SEGMENTS for part in parts)
+
+
+def _path_priority(path: str) -> int:
+    lowered = path.lower().replace("\\", "/")
+    if "/src/main/" in lowered:
+        return 0
+    if "/src/test/" in lowered or lowered.startswith("tests/"):
+        return 1
+    if lowered.endswith((".kt", ".java", ".py", ".cpp", ".c", ".ts", ".tsx", ".js")):
+        return 2
+    return 5
 
 
 def _environment_has_signal(environment: dict) -> bool:
