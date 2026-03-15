@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 
-from . import planning, triage, workspaces
+from . import patches, planning, triage, workspaces
 
 
 SUPPORTED_TASK_TYPES = {
@@ -16,6 +16,7 @@ SUPPORTED_TASK_TYPES = {
     "implementation_plan",
 }
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+EXECUTION_STATUSES = {"executing", "verifying", "execution_failed", "verification_failed"}
 REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -334,6 +335,212 @@ class TaskStore:
             created_at=now,
         )
         return asdict(updated)
+
+    def execute_patch(self, task_id: str, patches_list: list[dict]) -> dict:
+        """Execute a patch on a task with approval gating.
+
+        Slice 7: Requires plan_approved status before any write operations.
+        All patches are recorded as artifacts with full audit trail.
+        """
+        task = self._read_task(task_id)
+        
+        # Check approval status
+        if task.status != "plan_approved":
+            raise ValueError(
+                f"Task must have plan_approved status to execute patches. "
+                f"Current status: {task.status}"
+            )
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot execute patches")
+        if not task.workspace_ref:
+            raise ValueError("task must have a workspace_ref to execute patches")
+
+        # Update task status to executing
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "executing",
+                "status_reason": "Executing approved patch.",
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task.task_id,
+            "EXECUTION_STARTED",
+            "Executing approved patch.",
+            {
+                "status": updated.status,
+                "patch_count": len(patches_list),
+            },
+            created_at=now,
+        )
+
+        # Execute patches
+        result = patches.apply_patches(
+            workspace_ref=task.workspace_ref,
+            patches=patches_list,
+            allowed_roots=self.allowed_workspace_roots,
+        )
+
+        # Record patch artifact
+        patch_artifact = self._write_artifact(
+            task.task_id,
+            "patch_execution",
+            {
+                "artifact_type": "patch_execution",
+                "executed_at": now,
+                "patches": patches_list,
+                "result": result,
+            },
+        )
+
+        # Update status based on result
+        if result["ok"]:
+            updated = CodeyTask(
+                **{
+                    **asdict(task),
+                    "status": "verifying",
+                    "status_reason": "Patch executed successfully, running verification.",
+                    "updated_at": _now_ms(),
+                }
+            )
+            self._write_task(updated)
+            self._append_event(
+                task.task_id,
+                "EXECUTION_SUCCESS",
+                "Patch executed successfully.",
+                {
+                    "status": updated.status,
+                    "summary": result["summary"],
+                    "artifact_id": patch_artifact["artifact_id"],
+                },
+                created_at=updated.updated_at,
+            )
+        else:
+            updated = CodeyTask(
+                **{
+                    **asdict(task),
+                    "status": "execution_failed",
+                    "status_reason": "Patch execution failed.",
+                    "updated_at": _now_ms(),
+                }
+            )
+            self._write_task(updated)
+            self._append_event(
+                task.task_id,
+                "EXECUTION_FAILED",
+                "Patch execution failed.",
+                {
+                    "status": updated.status,
+                    "summary": result["summary"],
+                    "error": "One or more patches failed to apply.",
+                },
+                created_at=updated.updated_at,
+            )
+
+        return patch_artifact
+
+    def run_verification(
+        self,
+        task_id: str,
+        command_type: str,
+        command: str,
+        cwd: str = "",
+        timeout_seconds: int = 60,
+    ) -> dict:
+        """Run a verification command for a task.
+
+        Slice 7: Requires executing or verifying status.
+        Verification results are recorded as artifacts.
+        """
+        task = self._read_task(task_id)
+        
+        # Check status
+        if task.status not in ("executing", "verifying", "verification_failed"):
+            raise ValueError(
+                f"Task must be in executing/verifying state for verification. "
+                f"Current status: {task.status}"
+            )
+        if task.status == "cancelled":
+            raise ValueError("cancelled tasks cannot run verification")
+        if not task.workspace_ref:
+            raise ValueError("task must have a workspace_ref for verification")
+
+        now = _now_ms()
+
+        # Run verification
+        result = patches.run_verification(
+            workspace_ref=task.workspace_ref,
+            command_type=command_type,
+            command=command,
+            cwd=cwd,
+            timeout_seconds=timeout_seconds,
+            allowed_roots=self.allowed_workspace_roots,
+        )
+
+        # Record verification artifact
+        verification_artifact = self._write_artifact(
+            task.task_id,
+            f"verification_{command_type}_{now}",
+            {
+                "artifact_type": "verification",
+                "command_type": command_type,
+                "command": command,
+                "cwd": cwd,
+                "result": result,
+                "recorded_at": now,
+            },
+        )
+
+        # Update status based on result
+        if result["ok"]:
+            updated = CodeyTask(
+                **{
+                    **asdict(task),
+                    "status": "completed",
+                    "status_reason": f"Verification ({command_type}) passed.",
+                    "updated_at": _now_ms(),
+                }
+            )
+            self._write_task(updated)
+            self._append_event(
+                task.task_id,
+                "VERIFICATION_PASSED",
+                f"Verification ({command_type}) passed.",
+                {
+                    "status": updated.status,
+                    "command_type": command_type,
+                    "duration_ms": result["duration_ms"],
+                    "artifact_id": verification_artifact["artifact_id"],
+                },
+                created_at=updated.updated_at,
+            )
+        else:
+            updated = CodeyTask(
+                **{
+                    **asdict(task),
+                    "status": "verification_failed",
+                    "status_reason": f"Verification ({command_type}) failed.",
+                    "updated_at": _now_ms(),
+                }
+            )
+            self._write_task(updated)
+            self._append_event(
+                task.task_id,
+                "VERIFICATION_FAILED",
+                f"Verification ({command_type}) failed.",
+                {
+                    "status": updated.status,
+                    "command_type": command_type,
+                    "exit_code": result["exit_code"],
+                    "error": result.get("error", "non-zero-exit"),
+                },
+                created_at=updated.updated_at,
+            )
+
+        return verification_artifact
 
     def list_artifacts(self, task_id: str) -> list[dict]:
         self._ensure_task_exists(task_id)

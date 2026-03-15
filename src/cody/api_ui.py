@@ -231,6 +231,17 @@ if FastAPI:
         reason: str = "Plan rejected by operator."
 
 
+    class PatchExecutionRequest(BaseModel):
+        patches: list[dict]
+
+
+    class VerificationRequest(BaseModel):
+        command_type: str = "test"
+        command: str
+        cwd: str = ""
+        timeout_seconds: int = 60
+
+
     @app.get("/health")
     def health() -> dict:
         return status.get_runtime_status()
@@ -373,6 +384,40 @@ if FastAPI:
         """Reject a fix plan and return to triaged state."""
         try:
             return TASK_STORE.reject_plan(task_id, reason=body.reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/execute")
+    def execute_patch(task_id: str, body: PatchExecutionRequest) -> dict:
+        """Execute a patch on an approved task.
+
+        Slice 7: Requires plan_approved status. All patches are recorded.
+        """
+        try:
+            return TASK_STORE.execute_patch(task_id, body.patches)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/tasks/{task_id}/verify")
+    def run_verification(task_id: str, body: VerificationRequest) -> dict:
+        """Run a verification command for a task.
+
+        Slice 7: Records verification results as artifacts.
+        """
+        try:
+            return TASK_STORE.run_verification(
+                task_id,
+                body.command_type,
+                body.command,
+                cwd=body.cwd,
+                timeout_seconds=body.timeout_seconds,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

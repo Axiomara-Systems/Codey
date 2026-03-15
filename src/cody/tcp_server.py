@@ -230,6 +230,39 @@ def handle_command(
         except ValueError as exc:
             return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
         return {"ok": True, "task": task}
+    if cmd == "execute_patch":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        patches_list = payload.get("patches", [])
+        if not isinstance(patches_list, list):
+            return {"ok": False, "error": "invalid_patches", "message": "patches must be a list"}
+        try:
+            artifact = TASK_STORE.execute_patch(task_id, patches_list)
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        except ValueError as exc:
+            return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
+        return {"ok": True, "artifact": artifact}
+    if cmd == "run_verification":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not task_id:
+            return {"ok": False, "error": "missing_task_id"}
+        command_type = str(payload.get("command_type", "test")).strip()
+        command = str(payload.get("command", "")).strip()
+        cwd = str(payload.get("cwd", "")).strip()
+        timeout_seconds = int(payload.get("timeout_seconds", 60))
+        if not command:
+            return {"ok": False, "error": "missing_command", "message": "command is required"}
+        try:
+            artifact = TASK_STORE.run_verification(
+                task_id, command_type, command, cwd=cwd, timeout_seconds=timeout_seconds
+            )
+        except KeyError:
+            return {"ok": False, "error": "task_not_found"}
+        except ValueError as exc:
+            return {"ok": False, "error": "invalid_task_state", "message": str(exc)}
+        return {"ok": True, "artifact": artifact}
     return {"ok": False, "error": "unknown_command"}
 
 

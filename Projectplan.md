@@ -12,12 +12,12 @@ Use this section as the single resume point after each working session.
 
 - Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 6 - Planning and Supervised Fix Drafting
+- Current slice: Slice 7 - Bounded Write, Patch, and Verify Loop
 - Slice status: Green
-- Last green slice: Slice 6 - Planning and Supervised Fix Drafting
+- Last green slice: Slice 7 - Bounded Write, Patch, and Verify Loop
 - Last yellow slice: none
 - Last red slice: none
-- Next operator checkpoint: Checkpoint 3 review pending before Slice 7 (bounded write capability)
+- Next operator checkpoint: Checkpoint 4 review pending before Slice 8 (Orty bot-runner integration)
 
 ### Current Reality
 
@@ -28,33 +28,38 @@ Use this section as the single resume point after each working session.
 - Codey now has a durable task contract with queued task records, task events, and cancellation through both HTTP and TCP.
 - Codey can now attach a workspace path to a task, normalize it to an allowed absolute root, and inspect that workspace through read-only tree, search, file-read, git-metadata, and test-discovery tools.
 - Codey now produces structured fix plans with ordered steps, likely files, risk notes, and explicit approval checkpoints.
-- Approval state is persisted with `plan_approved` and `plan_rejected` task statuses, with full event audit trails.
+- Codey can now execute approved patches with path-bounded file write operations (create, modify, delete).
+- Codey can now run verification commands (test, lint, custom) and record results as artifacts.
+- Failed verification leaves tasks in `verification_failed` state for operator review, not fake success.
+- Full audit trail: TASK_CREATED → TASK_TRIAGED → PLAN_CREATED → PLAN_APPROVED → EXECUTION_STARTED → EXECUTION_SUCCESS → VERIFICATION_PASSED → COMPLETED.
 - The current Orty `codey` bot is still a planning stub, not yet a real worker.
 
 ### Active Blockers
 
-- Codey produces read-only bug-triage artifacts and supervised fix plans, but there is still no write-capable execution loop behind tasks.
-- GitHub repo references are preserved on the task contract, but live read-only inspection currently targets local attached workspaces.
-- Approval checkpoints are recorded but no write/patch capability is enabled yet (Slice 7 work).
+- Codey can execute patches and run verification, but there is no Orty bot-runner integration yet (Slice 8 work).
+- GitHub repo references are preserved on the task contract, but live inspection currently targets local attached workspaces.
+- No streaming updates or persistent job records for long-running operations.
 
 ### Next Resume Action
 
-Pause for Checkpoint 3 review. If approved, advance into Slice 7 bounded write, patch, and verify loop:
+Pause for Checkpoint 4 review. If approved, advance into Slice 8 Orty bot-runner integration:
 
-1. add controlled write/apply-diff tools with approval gating
-2. add test, lint, and verification commands inside per-task sandbox workspace
-3. record diffs, command traces, and verification results as task artifacts
-4. ensure failed verification leaves task in reviewable failed state, not fake success
+1. replace Orty's current `codey` planning bot with real Codey task API client
+2. stream task events back into Orty bot events
+3. let Orty create, pause, cancel, and review Codey tasks through stable contract
+4. expose structured task summaries instead of only free-form chat text
 
 ### Gate To Clear Before Advancing
 
-Slice 6 is not clear until all of the following are true:
+Slice 7 is not clear until all of the following are true:
 
-- the full test suite remains green (93+ tests)
-- seeded bug-report triage returns structured fix plans with ordered steps
-- approval state is persisted with `plan_approved` and `plan_rejected` statuses
-- no write or execution capability is used during planning (read-only confirmed)
-- event audit trails record all planning and approval actions
+- the full test suite remains green (114+ tests)
+- patch execution requires plan_approved status (approval gating works)
+- path boundary enforcement prevents workspace escape
+- verification commands run with timeout and cwd restrictions
+- failed verification sets verification_failed status (not fake success)
+- full event audit trail from task creation to completion
+- all artifacts (triage, plan, patch, verification) are persisted
 
 ### Session Update Rule
 
@@ -69,6 +74,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-15: Slice 7 completed on `codex/slice1-packaging-reliability`; Codey can now execute approved patches with path-bounded file operations and run verification commands. Full audit trail from task creation to completion. Test suite grew to 114 passing tests.
 - 2026-03-15: Slice 6 completed on `codex/slice1-packaging-reliability`; Codey now produces structured fix plans with ordered steps, likely files, risk notes, and explicit approval checkpoints. Approval state is persisted with full event audit trails. Test suite grew to 93 passing tests.
 - 2026-03-15: Slice 4 completed on `codex/slice1-packaging-reliability`; workspace attachment is now normalized on tasks, and read-only inspect/tree/search/read/test-discovery tools are available through both HTTP and TCP with boundary enforcement.
 - 2026-03-15: Slice 3 completed on `codex/slice1-packaging-reliability`; Codey now exposes durable queued task creation, retrieval, event listing, and cancellation through HTTP and TCP, and Checkpoint 1 review is now due.
