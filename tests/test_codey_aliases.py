@@ -4,6 +4,7 @@ from codey.api_ui import render_chat_page
 from codey.runtime import resolve_data_path
 from codey.tcp_server import handle_command
 from codey.tasks import TaskStore
+from codey.workspaces import inspect_workspace
 
 
 class CodeyAliasTests(unittest.TestCase):
@@ -22,6 +23,9 @@ class CodeyAliasTests(unittest.TestCase):
     def test_canonical_tasks_module_exposes_task_store(self):
         store = TaskStore("data/test-tasks")
         self.assertIsNotNone(store)
+
+    def test_canonical_workspaces_module_exposes_workspace_tools(self):
+        self.assertTrue(callable(inspect_workspace))
 
 
 if __name__ == "__main__":

@@ -131,6 +131,27 @@ class APIUITests(unittest.TestCase):
                 )
                 self.assertEqual(cancelled["status"], "cancelled")
 
+    @patch("cody.api_ui.workspaces.inspect_workspace")
+    def test_workspace_inspect_endpoint_returns_workspace_summary(self, mock_inspect_workspace):
+        from cody.api_ui import WorkspaceInspectRequest, inspect_workspace
+
+        mock_inspect_workspace.return_value = {"workspace_path": "/tmp/sample", "git": None}
+
+        result = inspect_workspace(WorkspaceInspectRequest(workspace_ref="/tmp/sample"))
+
+        self.assertEqual(result["workspace_path"], "/tmp/sample")
+
+    @patch("cody.api_ui.workspaces.read_workspace_file")
+    def test_workspace_read_endpoint_returns_file_content(self, mock_read_workspace_file):
+        from cody.api_ui import WorkspaceReadRequest, workspace_read
+
+        mock_read_workspace_file.return_value = {"path": "README.md", "content": "hello", "truncated": False}
+
+        result = workspace_read(WorkspaceReadRequest(workspace_ref="/tmp/sample", path="README.md"))
+
+        self.assertEqual(result["path"], "README.md")
+        self.assertEqual(result["content"], "hello")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -155,6 +155,30 @@ class TCPProtocolTests(unittest.TestCase):
                 self.assertTrue(cancelled["ok"])
                 self.assertEqual(cancelled["task"]["status"], "cancelled")
 
+    @patch("cody.tcp_server.workspaces.inspect_workspace")
+    def test_workspace_inspect_command_routes_to_workspace_tools(self, mock_inspect_workspace):
+        mock_inspect_workspace.return_value = {"workspace_path": "/tmp/sample", "git": None}
+
+        result = handle_command({"cmd": "inspect_workspace", "workspace_ref": "/tmp/sample"})
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["workspace"]["workspace_path"], "/tmp/sample")
+
+    @patch("cody.tcp_server.workspaces.read_workspace_file")
+    def test_workspace_read_command_routes_to_workspace_tools(self, mock_read_workspace_file):
+        mock_read_workspace_file.return_value = {
+            "path": "README.md",
+            "content": "hello",
+            "truncated": False,
+        }
+
+        result = handle_command(
+            {"cmd": "read_workspace_file", "workspace_ref": "/tmp/sample", "path": "README.md"}
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["file"]["path"], "README.md")
+
 
 if __name__ == "__main__":
     unittest.main()

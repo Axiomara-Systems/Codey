@@ -62,6 +62,49 @@ class TaskStoreTests(unittest.TestCase):
                     }
                 )
 
+    def test_workspace_attachment_is_normalized_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace_path = Path(temp_dir) / "sample-repo"
+            workspace_path.mkdir()
+            store = TaskStore(
+                Path(temp_dir) / "tasks",
+                allowed_workspace_roots=[workspace_path],
+            )
+
+            created = store.create_task(
+                {
+                    "task_type": "implementation_plan",
+                    "source_product": "orty",
+                    "title": "Inspect sample repo",
+                    "workspace_ref": str(workspace_path),
+                    "repo_ref": "ortluk/sample-repo",
+                    "requested_by_client_id": "client-3",
+                }
+            )
+
+            reloaded_store = TaskStore(
+                Path(temp_dir) / "tasks",
+                allowed_workspace_roots=[workspace_path],
+            )
+            fetched = reloaded_store.get_task(created["task_id"])
+
+            self.assertEqual(fetched["workspace_ref"], str(workspace_path.resolve()))
+            self.assertEqual(fetched["repo_ref"], "ortluk/sample-repo")
+
+    def test_invalid_repo_ref_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = TaskStore(Path(temp_dir))
+
+            with self.assertRaises(ValueError):
+                store.create_task(
+                    {
+                        "task_type": "bug_report",
+                        "title": "Bad repo ref",
+                        "repo_ref": "not a repo ref",
+                        "requested_by_client_id": "client-4",
+                    }
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,12 +12,12 @@ Use this section as the single resume point after each working session.
 
 - Bookmark date: March 15, 2026
 - Current milestone: Pre-Milestone 1
-- Current slice: Slice 3 - Stable Orty-to-Codey Task Contract
-- Slice status: Green - Checkpoint 1 review pending
-- Last green slice: Slice 3 - Stable Orty-to-Codey Task Contract
+- Current slice: Slice 4 - Workspace and Repo Attachment
+- Slice status: Green
+- Last green slice: Slice 4 - Workspace and Repo Attachment
 - Last yellow slice: none
 - Last red slice: none
-- Next operator checkpoint: Checkpoint 1 due now - review Slice 3 before Slice 4
+- Next operator checkpoint: Checkpoint 2 not yet due - Slice 5 may continue while Codey remains read-only
 
 ### Current Reality
 
@@ -26,30 +26,31 @@ Use this section as the single resume point after each working session.
 - Canonical public entrypoints now run under `python -m codey.api_ui` and `python -m codey.tcp_server`, while `cody` remains as a compatibility namespace.
 - Runtime health now reports real dependency state for Docker, provider reachability, and writable memory path.
 - Codey now has a durable task contract with queued task records, task events, and cancellation through both HTTP and TCP.
-- The current Orty `codey` bot is a planning stub, not yet a real worker.
+- Codey can now attach a workspace path to a task, normalize it to an allowed absolute root, and inspect that workspace through read-only tree, search, file-read, git-metadata, and test-discovery tools.
+- The current Orty `codey` bot is still a planning stub, not yet a real worker.
 
 ### Active Blockers
 
-- Checkpoint 1 operator review is required before moving into repo-attached task work.
-- Repo/workspace attachment is still only metadata on the task contract; Codey does not inspect repos yet.
+- Bug reports are still just queued work items; Codey does not yet transform them into structured triage output.
+- GitHub repo references are preserved on the task contract, but live read-only inspection currently targets local attached workspaces.
 - There is still no worker execution loop behind tasks, only durable queue/cancel state.
 
 ### Next Resume Action
 
-Review Slice 3 at Checkpoint 1, then decide whether to continue into Slice 4:
+Advance into Slice 5 bug-triage mode while keeping Codey strictly read-only:
 
-1. confirm the current task contract is good enough for Orty integration
-2. decide go / no-go for repo and workspace attachment work
-3. if approved, start Slice 4 with read-only repo inspection and path-boundary enforcement
+1. define a structured triage artifact for incoming bug-report tasks
+2. use workspace inspection tools to gather evidence without writes
+3. add golden bug-report tests and keep the slice read-only end to end
 
 ### Gate To Clear Before Advancing
 
-Checkpoint 1 is not clear until all of the following are true:
+Slice 5 is not clear until all of the following are true:
 
-- Slice 3 remains green in tests
-- the task contract shape is acceptable for Orty to call
-- the current queued/cancelled lifecycle is acceptable as the pre-worker baseline
-- operator review approves moving into Slice 4
+- the full test suite remains green
+- seeded bug-report triage returns structured output instead of only prose
+- workspace inspection stays read-only and path-bounded
+- no execution or write capability is used during triage
 
 ### Session Update Rule
 
@@ -64,6 +65,7 @@ At the end of each work session, update only these fields:
 
 ## Progress Log
 
+- 2026-03-15: Slice 4 completed on `codex/slice1-packaging-reliability`; workspace attachment is now normalized on tasks, and read-only inspect/tree/search/read/test-discovery tools are available through both HTTP and TCP with boundary enforcement.
 - 2026-03-15: Slice 3 completed on `codex/slice1-packaging-reliability`; Codey now exposes durable queued task creation, retrieval, event listing, and cancellation through HTTP and TCP, and Checkpoint 1 review is now due.
 - 2026-03-15: Slice 2 completed on `codex/slice1-packaging-reliability`; sandbox non-zero exits now fail honestly, provider outcomes are structured, and health/status report real dependency degradation.
 - 2026-03-14: Slice 1 completed on `codex/slice1-packaging-reliability`; fresh-venv editable install, root `pytest`, and canonical `codey` startup entrypoints are now working.

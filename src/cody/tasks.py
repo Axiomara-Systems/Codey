@@ -3,8 +3,11 @@
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
+import re
 import time
 import uuid
+
+from . import workspaces
 
 
 SUPPORTED_TASK_TYPES = {
@@ -13,6 +16,7 @@ SUPPORTED_TASK_TYPES = {
     "implementation_plan",
 }
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 @dataclass(frozen=True)
@@ -48,9 +52,15 @@ class CodeyTaskEvent:
 class TaskStore:
     """Filesystem-backed task and event store for early supervised workflows."""
 
-    def __init__(self, base_path: str | Path):
+    def __init__(
+        self,
+        base_path: str | Path,
+        *,
+        allowed_workspace_roots: list[str | Path] | None = None,
+    ):
         self.base_path = Path(base_path)
         self.base_path.mkdir(parents=True, exist_ok=True)
+        self.allowed_workspace_roots = allowed_workspace_roots
 
     def create_task(self, payload: dict) -> dict:
         normalized = self._normalize_payload(payload)
@@ -141,14 +151,26 @@ class TaskStore:
         if not isinstance(attachments, list):
             raise ValueError("attachments must be a list")
 
+        workspace_ref = str(payload.get("workspace_ref", "")).strip()
+        if workspace_ref:
+            workspace_path, _ = workspaces.resolve_workspace_ref(
+                workspace_ref,
+                allowed_roots=self.allowed_workspace_roots,
+            )
+            workspace_ref = str(workspace_path)
+
+        repo_ref = str(payload.get("repo_ref", "")).strip()
+        if repo_ref and not REPO_REF_PATTERN.match(repo_ref):
+            raise ValueError("repo_ref must look like owner/repo")
+
         return {
             "task_type": task_type,
             "source_product": str(payload.get("source_product", "unknown")).strip() or "unknown",
             "title": title,
             "description": str(payload.get("description", "")).strip(),
             "conversation_id": str(payload.get("conversation_id", "")).strip(),
-            "workspace_ref": str(payload.get("workspace_ref", "")).strip(),
-            "repo_ref": str(payload.get("repo_ref", "")).strip(),
+            "workspace_ref": workspace_ref,
+            "repo_ref": repo_ref,
             "attachments": [str(item).strip() for item in attachments if str(item).strip()],
             "priority": str(payload.get("priority", "normal")).strip() or "normal",
             "approval_mode": str(payload.get("approval_mode", "manual")).strip() or "manual",

@@ -4,7 +4,7 @@ import json
 import socketserver
 import uuid
 
-from . import config, llm, sandbox, status, tasks
+from . import config, llm, sandbox, status, tasks, workspaces
 
 
 def _build_router() -> llm.LLMRouter:
@@ -90,6 +90,79 @@ def handle_command(
         except KeyError:
             return {"ok": False, "error": "task_not_found"}
         return {"ok": True, "task": task}
+    if cmd == "inspect_workspace":
+        try:
+            return {"ok": True, "workspace": workspaces.inspect_workspace(str(payload.get("workspace_ref", "")))}
+        except workspaces.WorkspaceBoundaryError as exc:
+            return {"ok": False, "error": "workspace_boundary_violation", "message": str(exc)}
+        except FileNotFoundError as exc:
+            return {"ok": False, "error": "workspace_not_found", "message": str(exc)}
+        except (NotADirectoryError, ValueError) as exc:
+            return {"ok": False, "error": "invalid_workspace_request", "message": str(exc)}
+    if cmd == "workspace_tree":
+        try:
+            return {
+                "ok": True,
+                "tree": workspaces.list_workspace_tree(
+                    str(payload.get("workspace_ref", "")),
+                    relative_path=str(payload.get("relative_path", "")),
+                    max_depth=int(payload.get("max_depth", 3)),
+                    limit=int(payload.get("limit", 200)),
+                ),
+            }
+        except workspaces.WorkspaceBoundaryError as exc:
+            return {"ok": False, "error": "workspace_boundary_violation", "message": str(exc)}
+        except FileNotFoundError as exc:
+            return {"ok": False, "error": "workspace_not_found", "message": str(exc)}
+        except (NotADirectoryError, ValueError) as exc:
+            return {"ok": False, "error": "invalid_workspace_request", "message": str(exc)}
+    if cmd == "search_workspace":
+        try:
+            return {
+                "ok": True,
+                "results": workspaces.search_workspace(
+                    str(payload.get("workspace_ref", "")),
+                    str(payload.get("pattern", "")),
+                    limit=int(payload.get("limit", 50)),
+                ),
+            }
+        except workspaces.WorkspaceBoundaryError as exc:
+            return {"ok": False, "error": "workspace_boundary_violation", "message": str(exc)}
+        except FileNotFoundError as exc:
+            return {"ok": False, "error": "workspace_not_found", "message": str(exc)}
+        except (NotADirectoryError, ValueError) as exc:
+            return {"ok": False, "error": "invalid_workspace_request", "message": str(exc)}
+    if cmd == "read_workspace_file":
+        try:
+            return {
+                "ok": True,
+                "file": workspaces.read_workspace_file(
+                    str(payload.get("workspace_ref", "")),
+                    str(payload.get("path", "")),
+                    max_bytes=int(payload.get("max_bytes", 65536)),
+                ),
+            }
+        except workspaces.WorkspaceBoundaryError as exc:
+            return {"ok": False, "error": "workspace_boundary_violation", "message": str(exc)}
+        except FileNotFoundError as exc:
+            return {"ok": False, "error": "workspace_not_found", "message": str(exc)}
+        except (NotADirectoryError, ValueError) as exc:
+            return {"ok": False, "error": "invalid_workspace_request", "message": str(exc)}
+    if cmd == "discover_workspace_tests":
+        try:
+            return {
+                "ok": True,
+                "tests": workspaces.discover_workspace_tests(
+                    str(payload.get("workspace_ref", "")),
+                    limit=int(payload.get("limit", 100)),
+                ),
+            }
+        except workspaces.WorkspaceBoundaryError as exc:
+            return {"ok": False, "error": "workspace_boundary_violation", "message": str(exc)}
+        except FileNotFoundError as exc:
+            return {"ok": False, "error": "workspace_not_found", "message": str(exc)}
+        except (NotADirectoryError, ValueError) as exc:
+            return {"ok": False, "error": "invalid_workspace_request", "message": str(exc)}
     return {"ok": False, "error": "unknown_command"}
 
 

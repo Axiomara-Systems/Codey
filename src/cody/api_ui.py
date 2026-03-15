@@ -3,7 +3,7 @@
 import logging
 import textwrap
 
-from . import config, llm, sandbox, status, tasks
+from . import config, llm, sandbox, status, tasks, workspaces
 
 # Configure logging to see LLM routing details
 logging.basicConfig(
@@ -190,6 +190,34 @@ if FastAPI:
         reason: str = "Cancelled by operator."
 
 
+    class WorkspaceInspectRequest(BaseModel):
+        workspace_ref: str
+
+
+    class WorkspaceTreeRequest(BaseModel):
+        workspace_ref: str
+        relative_path: str = ""
+        max_depth: int = 3
+        limit: int = 200
+
+
+    class WorkspaceSearchRequest(BaseModel):
+        workspace_ref: str
+        pattern: str
+        limit: int = 50
+
+
+    class WorkspaceReadRequest(BaseModel):
+        workspace_ref: str
+        path: str
+        max_bytes: int = 65536
+
+
+    class WorkspaceTestsRequest(BaseModel):
+        workspace_ref: str
+        limit: int = 100
+
+
     @app.get("/health")
     def health() -> dict:
         return status.get_runtime_status()
@@ -270,6 +298,82 @@ if FastAPI:
             return TASK_STORE.cancel_task(task_id, reason=body.reason)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @app.post("/workspaces/inspect")
+    def inspect_workspace(body: WorkspaceInspectRequest) -> dict:
+        try:
+            return workspaces.inspect_workspace(body.workspace_ref)
+        except workspaces.WorkspaceBoundaryError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (NotADirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/workspaces/tree")
+    def workspace_tree(body: WorkspaceTreeRequest) -> dict:
+        try:
+            return workspaces.list_workspace_tree(
+                body.workspace_ref,
+                relative_path=body.relative_path,
+                max_depth=body.max_depth,
+                limit=body.limit,
+            )
+        except workspaces.WorkspaceBoundaryError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (NotADirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/workspaces/search")
+    def workspace_search(body: WorkspaceSearchRequest) -> dict:
+        try:
+            return workspaces.search_workspace(
+                body.workspace_ref,
+                body.pattern,
+                limit=body.limit,
+            )
+        except workspaces.WorkspaceBoundaryError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (NotADirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/workspaces/read")
+    def workspace_read(body: WorkspaceReadRequest) -> dict:
+        try:
+            return workspaces.read_workspace_file(
+                body.workspace_ref,
+                body.path,
+                max_bytes=body.max_bytes,
+            )
+        except workspaces.WorkspaceBoundaryError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (NotADirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+    @app.post("/workspaces/tests")
+    def workspace_tests(body: WorkspaceTestsRequest) -> dict:
+        try:
+            return workspaces.discover_workspace_tests(
+                body.workspace_ref,
+                limit=body.limit,
+            )
+        except workspaces.WorkspaceBoundaryError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (NotADirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 else:
     app = None
 
