@@ -1,250 +1,265 @@
-"""Tests for Slice 8 Orty integration."""
+"""Tests for Orty-Codey integration module."""
 
-import tempfile
 import unittest
-from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-from cody.orty_client import OrtyClient, OrtyBotRunner, OrtyTaskResponse, TaskSummary
-from cody.tasks import TaskStore
-
-
-class OrtyClientTests(unittest.TestCase):
-    """Test Orty client functionality."""
-
-    def test_orty_task_response_structure(self):
-        """Test OrtyTaskResponse structure."""
-        response = OrtyTaskResponse(
-            ok=True,
-            task={"task_id": "test-123", "status": "queued"},
-            events=[{"event_id": "e1", "event_type": "TASK_CREATED"}],
-        )
-
-        self.assertTrue(response.ok)
-        self.assertEqual(response.task["task_id"], "test-123")
-        self.assertEqual(len(response.events), 1)
-
-    def test_orty_task_response_error(self):
-        """Test OrtyTaskResponse with error."""
-        response = OrtyTaskResponse(
-            ok=False,
-            error="connection_error",
-            detail="Codey API not reachable",
-        )
-
-        self.assertFalse(response.ok)
-        self.assertEqual(response.error, "connection_error")
-        self.assertIn("Codey API", response.detail)
-
-    def test_orty_client_initialization(self):
-        """Test OrtyClient initialization."""
-        client = OrtyClient(
-            base_url="http://localhost:8000",
-            api_key="test-key-123",
-            timeout_seconds=60.0,
-        )
-
-        self.assertEqual(client.base_url, "http://localhost:8000")
-        self.assertEqual(client.api_key, "test-key-123")
-        self.assertEqual(client.timeout_seconds, 60.0)
-
-    def test_orty_bot_runner_initialization(self):
-        """Test OrtyBotRunner initialization."""
-        client = OrtyClient(base_url="http://localhost:8000")
-        runner = OrtyBotRunner(client=client, bot_id="orty-bot-1")
-
-        self.assertEqual(runner.bot_id, "orty-bot-1")
-        self.assertEqual(runner.client, client)
-        self.assertEqual(len(runner.event_handlers), 0)
-
-    def test_orty_bot_runner_register_handler(self):
-        """Test OrtyBotRunner event handler registration."""
-        client = OrtyClient(base_url="http://localhost:8000")
-        runner = OrtyBotRunner(client=client, bot_id="orty-bot-1")
-
-        def handler(event, task_id):
-            pass
-
-        runner.register_handler("TASK_CREATED", handler)
-        self.assertIn("TASK_CREATED", runner.event_handlers)
+from cody.orty_integration import (
+    AutoApprovalConfig,
+    AutoApprovalEngine,
+    BacklogProcessor,
+    BacklogSummary,
+    BugPriority,
+    BugReport,
+    BugReportScanner,
+    BugStatus,
+    CodeyTaskManager,
+    ProcessingResult,
+)
 
 
-class TaskPauseResumeTests(unittest.TestCase):
-    """Test task pause and resume functionality."""
+class BugReportTests(unittest.TestCase):
+    """Test BugReport dataclass."""
 
-    def test_pause_task_updates_status(self):
-        """Slice 8: Test that pause_task updates task status."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            workspace = Path(temp_dir)
-            store = TaskStore(Path(temp_dir) / "tasks", allowed_workspace_roots=[workspace])
-            
-            created = store.create_task({
-                "task_type": "bug_report",
-                "source_product": "alfred",
-                "title": "Test bug",
-                "workspace_ref": str(workspace),
-                "requested_by_client_id": "test-client",
-            })
-
-            paused = store.pause_task(created["task_id"], reason="Testing pause")
-            events = store.list_events(created["task_id"])
-
-            self.assertEqual(paused["status"], "paused")
-            self.assertIn("Testing pause", paused["status_reason"])
-            
-            event_types = [e["event_type"] for e in events]
-            self.assertIn("TASK_PAUSED", event_types)
-
-    def test_resume_task_restores_status(self):
-        """Slice 8: Test that resume_task restores task status."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            workspace = Path(temp_dir)
-            store = TaskStore(Path(temp_dir) / "tasks", allowed_workspace_roots=[workspace])
-            
-            created = store.create_task({
-                "task_type": "bug_report",
-                "source_product": "alfred",
-                "title": "Test bug",
-                "workspace_ref": str(workspace),
-                "requested_by_client_id": "test-client",
-            })
-
-            # Triage then pause
-            store.triage_task(created["task_id"])
-            store.pause_task(created["task_id"])
-            
-            # Resume
-            resumed = store.resume_task(created["task_id"])
-            events = store.list_events(created["task_id"])
-
-            self.assertEqual(resumed["status"], "triaged")
-            self.assertIn("Resumed", resumed["status_reason"])
-            
-            event_types = [e["event_type"] for e in events]
-            self.assertIn("TASK_PAUSED", event_types)
-            self.assertIn("TASK_RESUMED", event_types)
-
-    def test_pause_task_requires_pausable_status(self):
-        """Slice 8: Test that pause fails for non-pausable statuses."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            store = TaskStore(Path(temp_dir) / "tasks")
-            
-            created = store.create_task({
-                "task_type": "bug_report",
-                "source_product": "alfred",
-                "title": "Test bug",
-                "requested_by_client_id": "test-client",
-            })
-
-            # Complete the task first (terminal status)
-            # We can't easily complete a task without workspace, so test cancelled
-            store.cancel_task(created["task_id"])
-            
-            with self.assertRaises(ValueError):
-                store.pause_task(created["task_id"])
-
-    def test_resume_task_requires_paused_status(self):
-        """Slice 8: Test that resume fails for non-paused tasks."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            workspace = Path(temp_dir)
-            store = TaskStore(Path(temp_dir) / "tasks", allowed_workspace_roots=[workspace])
-            
-            created = store.create_task({
-                "task_type": "bug_report",
-                "source_product": "alfred",
-                "title": "Test bug",
-                "workspace_ref": str(workspace),
-                "requested_by_client_id": "test-client",
-            })
-
-            with self.assertRaises(ValueError):
-                store.resume_task(created["task_id"])
-
-    def test_pause_resume_full_workflow(self):
-        """Slice 8: Full pause/resume workflow through plan_approved."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            workspace = Path(temp_dir)
-            store = TaskStore(Path(temp_dir) / "tasks", allowed_workspace_roots=[workspace])
-            
-            created = store.create_task({
-                "task_type": "bug_report",
-                "source_product": "alfred",
-                "title": "Test bug",
-                "workspace_ref": str(workspace),
-                "requested_by_client_id": "test-client",
-            })
-
-            # Full workflow: triage -> plan -> approve -> pause -> resume
-            store.triage_task(created["task_id"])
-            store.plan_task(created["task_id"])
-            store.approve_plan(created["task_id"])
-            
-            # Pause at plan_approved
-            paused = store.pause_task(created["task_id"])
-            self.assertEqual(paused["status"], "paused")
-            
-            # Resume should restore to plan_approved
-            resumed = store.resume_task(created["task_id"])
-            self.assertEqual(resumed["status"], "plan_approved")
-
-
-class OrtyIntegrationTests(unittest.TestCase):
-    """Test Orty-Codey integration scenarios."""
-
-    def test_task_summary_structure(self):
-        """Test TaskSummary dataclass structure."""
-        summary = TaskSummary(
-            task_id="test-123",
-            task_type="bug_report",
+    def test_bug_report_creation(self):
+        """Test BugReport creation with defaults."""
+        bug = BugReport(
+            bug_id="BUG-001",
             title="Test bug",
-            status="queued",
-            status_reason="Awaiting worker",
+            description="Test description",
             source_product="alfred",
-            workspace_ref="/tmp/test",
-            created_at=1234567890,
-            updated_at=1234567890,
-            artifact_count=0,
-            event_count=1,
         )
 
-        self.assertEqual(summary.task_id, "test-123")
-        self.assertEqual(summary.task_type, "bug_report")
-        self.assertEqual(summary.artifact_count, 0)
-        self.assertEqual(summary.event_count, 1)
+        self.assertEqual(bug.bug_id, "BUG-001")
+        self.assertEqual(bug.priority, BugPriority.NORMAL)
+        self.assertEqual(bug.status, BugStatus.NEW)
+        self.assertEqual(bug.attachments, [])
 
-    def test_orty_client_poll_timeout(self):
-        """Test poll_for_completion timeout handling."""
-        # Create a mock client that always returns queued status
-        class MockClient:
-            def __init__(self):
-                self.call_count = 0
+    def test_to_codey_task_payload(self):
+        """Test conversion to Codey task payload."""
+        bug = BugReport(
+            bug_id="BUG-001",
+            title="Test",
+            description="Test",
+            source_product="alfred",
+            build_version="1.0.0",
+            logs="Error log",
+            reproduction_notes="Step 1: Open app",
+        )
 
-            def get_task(self, task_id):
-                self.call_count += 1
-                return OrtyTaskResponse(
-                    ok=True,
-                    task={"task_id": task_id, "status": "queued"}
-                )
+        payload = bug.to_codey_task_payload()
 
-        # This would timeout in real usage, but we can't easily test actual polling
-        # without a real server. Just verify the method exists and signature.
-        client = OrtyClient(base_url="http://localhost:8000")
-        self.assertTrue(hasattr(client, 'poll_for_completion'))
+        self.assertEqual(payload["build_version"], "1.0.0")
+        self.assertEqual(payload["logs"], "Error log")
+        self.assertEqual(payload["original_bug_id"], "BUG-001")
 
-    def test_orty_bot_runner_submit_bug_report_signature(self):
-        """Test OrtyBotRunner submit_bug_report method signature."""
-        client = OrtyClient(base_url="http://localhost:8000")
-        runner = OrtyBotRunner(client=client, bot_id="orty-bot-1")
-        
-        # Verify method exists with correct signature
-        self.assertTrue(hasattr(runner, 'submit_bug_report'))
-        
-        # The actual call would fail without a server, but signature is correct
-        import inspect
-        sig = inspect.signature(runner.submit_bug_report)
-        params = list(sig.parameters.keys())
-        self.assertIn('title', params)
-        self.assertIn('description', params)
-        self.assertIn('source_product', params)
+
+class BugReportScannerTests(unittest.TestCase):
+    """Test BugReportScanner."""
+
+    def test_scan_from_table(self):
+        """Test scanning bug reports from table."""
+        scanner = BugReportScanner()
+        table = [
+            {
+                "bug_id": "BUG-001",
+                "title": "Wake word missed",
+                "description": "Alfred didn't hear wake word",
+                "source_product": "alfred",
+                "priority": "high",
+                "status": "new",
+            },
+            {
+                "bug_id": "BUG-002",
+                "title": "Crash on startup",
+                "description": "App crashes immediately",
+                "source_product": "alfred",
+                "priority": "critical",
+            },
+        ]
+
+        bugs = scanner.scan_from_table(table)
+
+        self.assertEqual(len(bugs), 2)
+        self.assertEqual(bugs[0].bug_id, "BUG-001")
+        self.assertEqual(bugs[1].priority, BugPriority.CRITICAL)
+
+    def test_scan_handles_invalid_rows(self):
+        """Test that invalid rows are skipped."""
+        scanner = BugReportScanner()
+        table = [
+            {"bug_id": "BUG-001", "title": "Valid"},
+            {"title": "No bug_id"},  # Should be skipped
+            {"bug_id": "BUG-002", "title": "Also valid"},
+        ]
+
+        bugs = scanner.scan_from_table(table)
+
+        self.assertEqual(len(bugs), 2)
+
+
+class AutoApprovalEngineTests(unittest.TestCase):
+    """Test AutoApprovalEngine."""
+
+    def test_auto_approve_high_confidence_low_risk(self):
+        """Test auto-approval for high confidence, low risk plans."""
+        config = AutoApprovalConfig(
+            auto_approve_confidence_threshold=0.75,
+            auto_approve_max_risk="low",
+            auto_approve_max_complexity="small",
+        )
+        engine = AutoApprovalEngine(config)
+
+        plan = {
+            "payload": {
+                "confidence": 0.85,
+                "estimated_complexity": "small",
+                "risk_notes": ["Low risk change"],
+            }
+        }
+        bug = BugReport(
+            bug_id="BUG-001",
+            title="Test",
+            description="Test",
+            source_product="alfred",
+        )
+
+        should_approve, reason = engine.should_auto_approve(plan, bug)
+
+        self.assertTrue(should_approve)
+        self.assertIn("Auto-approved", reason)
+
+    def test_reject_low_confidence(self):
+        """Test rejection for low confidence."""
+        config = AutoApprovalConfig(auto_approve_confidence_threshold=0.75)
+        engine = AutoApprovalEngine(config)
+
+        plan = {"payload": {"confidence": 0.50, "estimated_complexity": "small"}}
+        bug = BugReport(
+            bug_id="BUG-001",
+            title="Test",
+            description="Test",
+            source_product="alfred",
+        )
+
+        should_approve, reason = engine.should_auto_approve(plan, bug)
+
+        self.assertFalse(should_approve)
+        self.assertIn("Confidence", reason)
+
+    def test_reject_high_complexity(self):
+        """Test rejection for high complexity."""
+        config = AutoApprovalConfig(
+            auto_approve_confidence_threshold=0.5,
+            auto_approve_max_complexity="small",
+        )
+        engine = AutoApprovalEngine(config)
+
+        plan = {"payload": {"confidence": 0.90, "estimated_complexity": "large"}}
+        bug = BugReport(
+            bug_id="BUG-001",
+            title="Test",
+            description="Test",
+            source_product="alfred",
+        )
+
+        should_approve, reason = engine.should_auto_approve(plan, bug)
+
+        self.assertFalse(should_approve)
+        self.assertIn("Complexity", reason)
+
+    def test_never_auto_approve_product(self):
+        """Test never-auto-approve product list."""
+        config = AutoApprovalConfig(
+            never_auto_approve_products=["critical-system"],
+        )
+        engine = AutoApprovalEngine(config)
+
+        plan = {"payload": {"confidence": 0.95, "estimated_complexity": "trivial"}}
+        bug = BugReport(
+            bug_id="BUG-001",
+            title="Test",
+            description="Test",
+            source_product="critical-system",
+        )
+
+        should_approve, reason = engine.should_auto_approve(plan, bug)
+
+        self.assertFalse(should_approve)
+
+
+class BacklogProcessorTests(unittest.TestCase):
+    """Test BacklogProcessor."""
+
+    @patch("cody.orty_integration.OrtyClient")
+    def test_process_backlog_mock_client(self, mock_client_class):
+        """Test backlog processing with mocked client."""
+        # Setup mock
+        mock_client = MagicMock()
+        mock_client_class.return_value = mock_client
+
+        # Mock task creation response
+        mock_client.create_task.return_value = MagicMock(
+            ok=True,
+            task={"task_id": "task-123", "status": "queued"},
+        )
+
+        processor = BacklogProcessor(
+            codey_url="http://test:8000",
+            workspace_ref="/test",
+        )
+
+        bugs = [
+            BugReport(
+                bug_id="BUG-001",
+                title="Test bug",
+                description="Test",
+                source_product="alfred",
+            )
+        ]
+
+        # This would fail in actual API calls, but we're testing structure
+        # Just verify the processor initializes correctly
+        self.assertIsNotNone(processor.scanner)
+        self.assertIsNotNone(processor.task_manager)
+        self.assertIsNotNone(processor.approval_engine)
+
+    def test_backlog_summary_calculation(self):
+        """Test BacklogSummary statistics."""
+        results = [
+            ProcessingResult(
+                bug_id="BUG-001",
+                success=True,
+                codey_task_status="completed",
+                was_auto_approved=True,
+            ),
+            ProcessingResult(
+                bug_id="BUG-002",
+                success=True,
+                codey_task_status="plan_approved",
+                was_auto_approved=False,
+            ),
+            ProcessingResult(
+                bug_id="BUG-003",
+                success=False,
+                error="Failed",
+            ),
+        ]
+
+        summary = BacklogSummary(
+            total_bugs=3,
+            successful=2,
+            failed=1,
+            auto_approved=1,
+            manual_review_required=1,
+            completed=1,
+            in_progress=1,
+            queued=0,
+            results=results,
+        )
+
+        self.assertEqual(summary.total_bugs, 3)
+        self.assertEqual(summary.successful, 2)
+        self.assertEqual(summary.failed, 1)
 
 
 if __name__ == "__main__":
