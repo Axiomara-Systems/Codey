@@ -52,6 +52,6 @@ DEFAULT_SETTINGS = Settings(
     ollama_primary_timeout_seconds=_get_env_float("CODY_OLLAMA_PRIMARY_TIMEOUT_SECONDS", 30.0),
     ollama_fallback_timeout_seconds=_get_env_float("CODY_OLLAMA_FALLBACK_TIMEOUT_SECONDS", 30.0),
     intent_model=_get_env_value("CODY_OLLAMA_INTENT_MODEL", "qwen3:0.6b"),
-    primary_model=_get_env_value("CODY_OLLAMA_PRIMARY_MODEL", "qwen3-coder:480b-cloud"),
+    primary_model=_get_env_value("CODY_OLLAMA_PRIMARY_MODEL", "glm-5.3-flash:cloud"),
     fallback_model=_get_env_value("CODY_OLLAMA_FALLBACK_MODEL", "deepseek-coder:6.7b"),
 )

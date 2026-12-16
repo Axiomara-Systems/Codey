@@ -144,7 +144,7 @@ class LLMRouter:
     tool_executor: ToolExecutor = field(default_factory=ToolExecutor)
 
     intent_model: str = "qwen3:0.6b"
-    primary_model: str = "qwen3-coder:480b-cloud"
+    primary_model: str = "glm-5.3-flash:cloud"
     fallback_model: str = "deepseek-coder:6.7b"
     pending_messages: list[str] = field(default_factory=list)
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("cody.llm"))

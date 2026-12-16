@@ -8,6 +8,9 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+import re
+
+from .config import DEFAULT_SETTINGS
 from .llm import OllamaClient, extract_code_block
 from . import workspaces
 
@@ -21,13 +24,14 @@ class PatchGeneratorLLM:
     def __init__(
         self,
         workspace_path: str | Path,
-        ollama_endpoint: str = "http://localhost:11434",
-        model: str = "qwen3-coder:480b-cloud",  # Cloud model (no GPU needed)
-        timeout: float = 600.0,  # 5 minutes for cloud inference with full file contents
+        ollama_endpoint: str | None = None,
+        model: str | None = None,
+        timeout: float = 600.0,  # cloud inference with full file contents can be slow
     ):
         self.workspace_path = Path(workspace_path).resolve()
-        self.client = OllamaClient(endpoint=ollama_endpoint, timeout=timeout)
-        self.model = model
+        # Endpoint and model come from Codey's settings (CODY_OLLAMA_PRIMARY_*), not constants.
+        self.client = OllamaClient(endpoint=ollama_endpoint or DEFAULT_SETTINGS.ollama_primary_url, timeout=timeout)
+        self.model = model or DEFAULT_SETTINGS.primary_model
     
     def generate_patches_for_bug(
         self,
@@ -48,8 +52,10 @@ class PatchGeneratorLLM:
             List of patch operations
         """
         # Step 1: Get likely files from triage
-        likely_files = triage_result.get("related_files", [])
+        likely_files = list(triage_result.get("related_files", []))
         subsystems = triage_result.get("likely_subsystems", [])
+        if not likely_files:
+            likely_files = self._files_from_bug_text(f"{bug_title}\n{bug_description}")
         
         # Step 2: Read relevant files
         file_contents = self._read_relevant_files(
@@ -81,6 +87,52 @@ class PatchGeneratorLLM:
         
         return patches
     
+    _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".gradle", ".cxx"}
+    _SOURCE_SUFFIXES = {".py", ".kt", ".java", ".cpp", ".h", ".js", ".ts", ".md"}
+
+    def _files_from_bug_text(self, text: str, limit: int = 3) -> list[str]:
+        """Pick files for context when triage found none.
+
+        First, paths the report names (for example "demo/labels.py"). Then source files
+        whose name or path shares words with the report, then the files that mention the
+        report's quoted phrases. Small files only, so the prompt stays reasonable.
+        """
+        found: list[str] = []
+
+        def add(rel: str) -> None:
+            if rel not in found and len(found) < limit:
+                found.append(rel)
+
+        for match in re.findall(r"[\w./-]+\.(?:py|kt|java|cpp|h|js|ts)\b", text):
+            candidate = match.lstrip("./")
+            if (self.workspace_path / candidate).is_file():
+                add(candidate)
+
+        words = {w.lower() for w in re.findall(r"[A-Za-z_]{4,}", text)}
+        quoted = [q for q in re.findall(r"[\"'`]([^\"'`]{4,60})[\"'`]", text)]
+        scored: list[tuple[int, str]] = []
+        for path in self.workspace_path.rglob("*"):
+            if len(scored) > 4000:
+                break
+            if not path.is_file() or path.suffix not in self._SOURCE_SUFFIXES:
+                continue
+            if any(part in self._SKIP_DIRS for part in path.relative_to(self.workspace_path).parts):
+                continue
+            try:
+                if path.stat().st_size > 60_000:
+                    continue
+                rel = str(path.relative_to(self.workspace_path))
+                score = sum(2 for w in words if w in rel.lower())
+                body = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            score += sum(3 for q in quoted if q in body)
+            if score and not rel.startswith("tests/") and "/test" not in rel:
+                scored.append((score, rel))
+        for _, rel in sorted(scored, key=lambda item: (-item[0], item[1])):
+            add(rel)
+        return found
+
     def _read_relevant_files(
         self,
         likely_files: list[str],

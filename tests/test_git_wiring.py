@@ -74,3 +74,25 @@ def test_main_is_kept_when_it_exists(reloaded, tmp_path):
     _make_repo(tmp_path / "sources" / "orty", "main")
     ws = reloaded.GitWorkspace.create_from_source("orty", bug_id="B2", task_id="T2222222222")
     assert ws.base_branch == "main"
+
+
+def test_patch_generator_finds_files_the_report_names(tmp_path):
+    from cody.llm_patches import PatchGeneratorLLM
+
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo" / "labels.py").write_text("def minutes_label(m):\n    return f'{m} minutes'\n")
+    (tmp_path / "demo" / "other.py").write_text("x = 1\n")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_labels.py").write_text("def test_it(): pass\n")
+    gen = PatchGeneratorLLM(workspace_path=tmp_path)
+    assert gen._files_from_bug_text("The function is demo/labels.py and it prints a wrong word")[0] == "demo/labels.py"
+    # no path named: falls back to quoted phrases and word overlap, never test files
+    assert gen._files_from_bug_text("labels print '{m} minutes' wrongly")[0] == "demo/labels.py"
+
+
+def test_patch_generator_uses_configured_model(tmp_path):
+    from cody import llm_patches
+
+    gen = llm_patches.PatchGeneratorLLM(workspace_path=tmp_path)
+    assert gen.model == llm_patches.DEFAULT_SETTINGS.primary_model
+    assert llm_patches.PatchGeneratorLLM(workspace_path=tmp_path, model="x:y").model == "x:y"
