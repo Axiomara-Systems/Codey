@@ -134,8 +134,26 @@ class PatchExecutor:
                     error="file_not_found",
                     detail=f"File '{file_path}' does not exist.",
                 )
-            # Read old content for diff
-            old_content = target_path.read_text(encoding="utf-8")
+            existing_content = target_path.read_text(encoding="utf-8")
+            if operation_type == "modify" and old_content:
+                # old_content names the part of the file to replace. A whole-file
+                # old_content works the same way; one that does not match is refused
+                # rather than overwriting the file.
+                if old_content not in existing_content:
+                    return PatchExecution(
+                        ok=False,
+                        operation_id=operation_id,
+                        file_path=file_path,
+                        operation_type=operation_type,
+                        exit_code=None,
+                        stdout="",
+                        stderr="",
+                        error="old_content_not_found",
+                        detail=f"The text to replace was not found in '{file_path}'.",
+                    )
+                replacement = new_content if new_content is not None else ""
+                new_content = existing_content.replace(old_content, replacement, 1)
+            old_content = existing_content
 
         # For create, verify file doesn't exist
         if operation_type == "create":

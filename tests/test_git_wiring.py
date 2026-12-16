@@ -96,3 +96,33 @@ def test_patch_generator_uses_configured_model(tmp_path):
     gen = llm_patches.PatchGeneratorLLM(workspace_path=tmp_path)
     assert gen.model == llm_patches.DEFAULT_SETTINGS.primary_model
     assert llm_patches.PatchGeneratorLLM(workspace_path=tmp_path, model="x:y").model == "x:y"
+
+
+def test_modify_replaces_only_the_named_snippet(tmp_path):
+    from cody import patches
+
+    (tmp_path / "m.py").write_text("def f(n):\n    return f'{n} minutes'\n\n\ndef g():\n    return 2\n")
+    result = patches.apply_patches(
+        str(tmp_path),
+        [{"operation_type": "modify", "file_path": "m.py",
+          "old_content": "    return f'{n} minutes'",
+          "new_content": "    return f'{n} minute' if n == 1 else f'{n} minutes'"}],
+        allowed_roots=[tmp_path],
+    )
+    assert result["ok"], result
+    text = (tmp_path / "m.py").read_text()
+    assert "def g():\n    return 2\n" in text and "n == 1" in text and text.startswith("def f(n):")
+
+
+def test_modify_with_unmatched_snippet_is_refused_and_leaves_the_file(tmp_path):
+    from cody import patches
+
+    (tmp_path / "m.py").write_text("x = 1\n")
+    result = patches.apply_patches(
+        str(tmp_path),
+        [{"operation_type": "modify", "file_path": "m.py", "old_content": "y = 2", "new_content": "y = 3"}],
+        allowed_roots=[tmp_path],
+    )
+    assert not result["ok"]
+    assert result["results"][0]["error"] == "old_content_not_found"
+    assert (tmp_path / "m.py").read_text() == "x = 1\n"
