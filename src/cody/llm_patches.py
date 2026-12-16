@@ -88,7 +88,7 @@ class PatchGeneratorLLM:
         return patches
     
     _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".gradle", ".cxx"}
-    _SOURCE_SUFFIXES = {".py", ".kt", ".java", ".cpp", ".h", ".js", ".ts", ".md"}
+    _SOURCE_SUFFIXES = {".py", ".kt", ".java", ".cpp", ".h", ".js", ".ts"}
 
     def _files_from_bug_text(self, text: str, limit: int = 3) -> list[str]:
         """Pick files for context when triage found none.
