@@ -1,0 +1,76 @@
+"""Workspace wiring: source and task folders come from the environment, and forks follow the source's branch."""
+import importlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from cody import git as cody_git
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _make_repo(path: Path, branch: str) -> Path:
+    path.mkdir(parents=True)
+    _git(path, "init", "-b", branch)
+    _git(path, "config", "user.email", "t@example.com")
+    _git(path, "config", "user.name", "t")
+    (path / "a.txt").write_text("one\n")
+    _git(path, "add", ".")
+    _git(path, "commit", "-m", "init")
+    return path
+
+
+@pytest.fixture
+def reloaded(monkeypatch, tmp_path):
+    """Reload cody.git with a clean environment, then restore it afterwards."""
+    monkeypatch.delenv("CODEY_KNOWN_REPOS", raising=False)
+    monkeypatch.setenv("CODEY_SOURCES_DIR", str(tmp_path / "sources"))
+    monkeypatch.setenv("CODEY_WORKSPACES_DIR", str(tmp_path / "tasks"))
+    module = importlib.reload(cody_git)
+    yield module
+    monkeypatch.undo()
+    importlib.reload(cody_git)
+
+
+def test_known_repos_default_to_reference_clones(reloaded, tmp_path):
+    repos = reloaded.KNOWN_REPOS
+    assert repos["alfred"] == str(tmp_path / "sources" / "alfred")
+    assert repos["orty"] == str(tmp_path / "sources" / "orty")
+    assert repos["codey"] == str(tmp_path / "sources" / "Codey")
+    assert reloaded.CODEY_WORKSPACES_DIR == tmp_path / "tasks"
+
+
+def test_known_repos_can_be_overridden_by_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEY_SOURCES_DIR", str(tmp_path / "sources"))
+    monkeypatch.setenv("CODEY_KNOWN_REPOS", json.dumps({"Alfred": "/srv/alfred", "extra": "/srv/extra"}))
+    module = importlib.reload(cody_git)
+    try:
+        assert module.KNOWN_REPOS["alfred"] == "/srv/alfred"
+        assert module.KNOWN_REPOS["extra"] == "/srv/extra"
+        assert module.KNOWN_REPOS["orty"].endswith("/orty")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(cody_git)
+
+
+def test_task_workspace_forks_from_the_source_branch_not_main(reloaded, tmp_path):
+    source = _make_repo(tmp_path / "sources" / "alfred", "speech-stack/server-canonical")
+    ws = reloaded.GitWorkspace.create_from_source("alfred", bug_id="B1", task_id="T1234567890")
+    assert ws.workspace_path == tmp_path / "tasks" / "alfred"
+    assert ws.base_branch == "speech-stack/server-canonical"
+    result = ws.create_fix_branch()
+    assert result.ok, result.error
+    assert result.branch_name == "fix/B1-T1234567"
+    # the source reference clone is untouched
+    head = subprocess.run(["git", "branch", "--show-current"], cwd=source, capture_output=True, text=True).stdout.strip()
+    assert head == "speech-stack/server-canonical"
+
+
+def test_main_is_kept_when_it_exists(reloaded, tmp_path):
+    _make_repo(tmp_path / "sources" / "orty", "main")
+    ws = reloaded.GitWorkspace.create_from_source("orty", bug_id="B2", task_id="T2222222222")
+    assert ws.base_branch == "main"

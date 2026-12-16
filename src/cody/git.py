@@ -24,10 +24,9 @@ Codey's Role:
 - General coding tasks
 
 Supported workspace types:
-- alfred: Android app (/home/ortluk/ortluk-hub/Alfred/Alfred)
-- codey: Codey's own codebase (/home/ortluk/ortluk-hub/Codey)
-- orty: Orty server (/home/ortluk/ortluk-hub/orty/Orty)
-- orty-hub: Root hub (/home/ortluk/ortluk-hub)
+- alfred: Android app (reference clone in CODEY_SOURCES_DIR, default ~/workspaces/alfred)
+- codey: Codey's own codebase (~/workspaces/Codey)
+- orty: Orty server (~/workspaces/orty)
 - github:user/repo: Clone from GitHub
 - gitlab:user/repo: Clone from GitLab
 - https://...: Any git URL
@@ -46,16 +45,35 @@ import shutil
 
 logger = logging.getLogger(__name__)
 
-# Codey's workspace directory
-CODEY_WORKSPACES_DIR = Path(os.environ.get("CODEY_WORKSPACES_DIR", "/home/ortluk/ortluk-hub/Codey/workspaces"))
+# Where Codey keeps its reference clones of the products it works on (read-only sources for tasks).
+# Default: <home of the user running Codey>/workspaces, e.g. /home/codey/workspaces.
+CODEY_SOURCES_DIR = Path(os.environ.get("CODEY_SOURCES_DIR", str(Path.home() / "workspaces")))
+
+# Where each task gets its own isolated clone and fix branch.
+CODEY_WORKSPACES_DIR = Path(os.environ.get("CODEY_WORKSPACES_DIR", str(CODEY_SOURCES_DIR / "tasks")))
+
+
+def _load_known_repos() -> dict[str, str]:
+    """Known product repositories, by lower-case name.
+
+    Defaults to the reference clones in CODEY_SOURCES_DIR. Override or extend with
+    CODEY_KNOWN_REPOS, a JSON object such as {"alfred": "/path/to/alfred"}.
+    """
+    repos = {
+        "alfred": str(CODEY_SOURCES_DIR / "alfred"),
+        "codey": str(CODEY_SOURCES_DIR / "Codey"),
+        "orty": str(CODEY_SOURCES_DIR / "orty"),
+    }
+    raw = os.environ.get("CODEY_KNOWN_REPOS", "").strip()
+    if raw:
+        import json
+        extra = json.loads(raw)
+        repos.update({str(k).lower(): str(v) for k, v in extra.items()})
+    return repos
+
 
 # Known local repository mappings
-KNOWN_REPOS = {
-    "alfred": "/home/ortluk/ortluk-hub/Alfred/Alfred",
-    "codey": "/home/ortluk/ortluk-hub/Codey",
-    "orty": "/home/ortluk/ortluk-hub/orty/Orty",
-    "orty-hub": "/home/ortluk/ortluk-hub",
-}
+KNOWN_REPOS = _load_known_repos()
 
 # Remote repository prefixes
 REMOTE_PREFIXES = {
@@ -289,6 +307,8 @@ class GitWorkspace:
                 )
                 cls._configure_git_identity(workspace_dir)
         
+        base_branch = cls._effective_base_branch(workspace_dir, base_branch)
+
         return cls(
             workspace_path=workspace_dir,
             workspace_name=workspace_name,
@@ -298,6 +318,24 @@ class GitWorkspace:
             source_repo=source if isinstance(source, Path) else None,
             repo_type=repo_type,
         )
+
+    @staticmethod
+    def _effective_base_branch(workspace_dir: Path, requested: str) -> str:
+        """Return `requested` if the workspace has it; otherwise the branch the clone is on.
+
+        Product repos are often on a feature branch (not `main`); forking fixes from the
+        branch the source is on keeps the fix aligned with the code that was cloned.
+        """
+        def run(*args):
+            return subprocess.run(["git", *args], cwd=workspace_dir, capture_output=True, text=True)
+
+        if run("rev-parse", "--verify", "--quiet", f"refs/heads/{requested}").returncode == 0:
+            return requested
+        current = run("symbolic-ref", "--short", "HEAD")
+        if current.returncode == 0 and current.stdout.strip():
+            logger.info("Base branch %s not found in %s; using %s", requested, workspace_dir, current.stdout.strip())
+            return current.stdout.strip()
+        return requested
 
     @staticmethod
     def _configure_git_identity(workspace_dir: Path) -> None:
