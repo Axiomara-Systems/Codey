@@ -165,8 +165,9 @@ class PatchExecutor:
             else:
                 # Create parent directories if needed
                 target_path.parent.mkdir(parents=True, exist_ok=True)
-                # Write new content
-                target_path.write_text(new_content, encoding="utf-8")
+                # Write new content (handle None as empty string for pure deletions)
+                content_to_write = new_content if new_content is not None else ""
+                target_path.write_text(content_to_write, encoding="utf-8")
                 stdout = f"{'Created' if operation_type == 'create' else 'Modified'}: {file_path}"
                 stderr = ""
                 exit_code = 0

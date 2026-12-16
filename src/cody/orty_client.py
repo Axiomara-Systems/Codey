@@ -195,6 +195,17 @@ class OrtyClient:
         """
         return self._post(f"/tasks/{task_id}/triage", {})
 
+    def trace_task(self, task_id: str) -> OrtyTaskResponse:
+        """Trigger bug tracing for a triaged task.
+
+        Args:
+            task_id: Task identifier
+
+        Returns:
+            OrtyTaskResponse with tracing results or error
+        """
+        return self._post(f"/tasks/{task_id}/trace", {})
+
     def plan_task(self, task_id: str) -> OrtyTaskResponse:
         """Trigger fix plan creation for a task.
 

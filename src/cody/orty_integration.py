@@ -81,9 +81,26 @@ class BugReport:
     
     def to_codey_task_payload(self) -> dict:
         """Convert bug report to Codey task payload."""
+        # Extract build version and environment from metadata if available
+        build_version = self.build_version
+        environment = self.environment or {}
+        
+        if self.metadata:
+            # Alfred metadata format
+            if not build_version and "app_version" in self.metadata:
+                build_version = self.metadata["app_version"]
+            if not environment:
+                environment = {
+                    "device": self.metadata.get("device", ""),
+                    "android_release": self.metadata.get("android_release", ""),
+                    "android_sdk": self.metadata.get("android_sdk", ""),
+                    "app_version": self.metadata.get("app_version", ""),
+                    "assistant_name": self.metadata.get("assistant_name", ""),
+                }
+        
         return {
-            "build_version": self.build_version,
-            "environment": self.environment,
+            "build_version": build_version,
+            "environment": environment,
             "reproduction_notes": self.reproduction_notes,
             "expected_behavior": self.expected_behavior,
             "actual_behavior": self.actual_behavior,
@@ -92,6 +109,7 @@ class BugReport:
             "original_bug_id": self.bug_id,
             "original_priority": self.priority.value,
             "original_reported_at": self.reported_at,
+            "metadata": self.metadata,
         }
 
 
@@ -480,68 +498,101 @@ class BacklogProcessor:
         workspace_ref: str,
         auto_approve: bool,
     ) -> ProcessingResult:
-        """Process a single bug report."""
+        """Process a single bug report.
+        
+        Drives the task through the Codey workflow:
+        1. Submit bug → queued
+        2. Trigger triage → triaged
+        3. Trigger planning → planned
+        4. Auto-approve if eligible → plan_approved
+        5. Track to completion → completed
+        """
         import time
         start_time = time.time()
-        
+
         result = ProcessingResult(bug_id=bug.bug_id, success=False)
-        
+
         try:
-            # Submit to Codey
-            response = self.task_manager.submit_bug(bug)
+            # 1. Submit to Codey
+            payload = bug.to_codey_task_payload()
+            response = self.task_manager.runner.submit_bug_report(
+                title=bug.title,
+                description=bug.description,
+                source_product=bug.source_product,
+                workspace_ref=workspace_ref,
+                conversation_id=bug.conversation_id,
+                task_payload=payload,
+            )
             if not response.ok:
-                result.error = response.error or "Failed to submit bug"
+                result.error = f"{response.error} {response.detail}"
                 result.processing_time_ms = int((time.time() - start_time) * 1000)
                 return result
-            
+
             task_id = response.task["task_id"]
             result.codey_task_id = task_id
             result.codey_task_status = response.task.get("status")
-            
-            # Track to triage
-            logger.info(f"Bug {bug.bug_id} submitted as task {task_id}, tracking to triage...")
-            triage_result = self.task_manager.track_task(task_id)
-            result.codey_task_status = triage_result.get("status")
-            
-            # Check if triage succeeded
-            if triage_result.get("status") != "triaged":
-                result.error = f"Task did not reach triaged state: {triage_result.get('status')}"
+            logger.info(f"Bug {bug.bug_id} submitted as task {task_id}")
+
+            # 2. Trigger triage explicitly
+            logger.info(f"Bug {bug.bug_id}: triggering triage...")
+            triage_response = self.task_manager.client.triage_task(task_id)
+            if not triage_response.ok:
+                result.error = f"Triage failed: {triage_response.error}"
                 result.processing_time_ms = int((time.time() - start_time) * 1000)
                 return result
             
-            # Trigger planning
-            logger.info(f"Bug {bug.bug_id} triaged, triggering planning...")
+            result.codey_task_status = triage_response.task.get("status") if triage_response.task else "triaged"
+            logger.info(f"Bug {bug.bug_id}: triage complete, status={result.codey_task_status}")
+
+            # 3. Trigger planning
+            logger.info(f"Bug {bug.bug_id}: triggering planning...")
             plan_response = self.task_manager.client.plan_task(task_id)
             
+            error_msg = f"{plan_response.error} {plan_response.detail}"
+            if not plan_response.ok and "INCOMPLETE_ANALYSIS" in error_msg:
+                # 3a. Trigger tracing if planning is blocked by low confidence
+                logger.info(f"Bug {bug.bug_id}: planning blocked by low confidence. Triggering tracing...")
+                trace_response = self.task_manager.client.trace_task(task_id)
+                if not trace_response.ok:
+                    result.error = f"Tracing failed: {trace_response.error} {trace_response.detail}"
+                    result.processing_time_ms = int((time.time() - start_time) * 1000)
+                    return result
+                
+                # Try planning again after tracing
+                logger.info(f"Bug {bug.bug_id}: tracing complete. Retrying planning...")
+                plan_response = self.task_manager.client.plan_task(task_id)
+
             if not plan_response.ok:
-                result.error = "Planning failed"
+                result.error = f"Planning failed: {plan_response.error} {plan_response.detail}"
                 result.processing_time_ms = int((time.time() - start_time) * 1000)
                 return result
-            
-            # Track to planned state
-            plan_result = self.task_manager.track_task(task_id)
-            result.codey_task_status = plan_result.get("status")
-            
-            # Check auto-approval
+
+            result.codey_task_status = plan_response.task.get("status") if plan_response.task else "planned"
+            logger.info(f"Bug {bug.bug_id}: planning complete, status={result.codey_task_status}")
+
+            # 4. Check auto-approval
             if auto_approve and plan_response.ok:
                 plan_artifact = plan_response.task  # Contains plan in payload
                 should_approve, reason = self.approval_engine.should_auto_approve(
                     plan_artifact, bug
                 )
-                
+
                 if should_approve:
                     logger.info(f"Bug {bug.bug_id}: Auto-approving plan - {reason}")
                     approve_response = self.task_manager.client.approve_plan(task_id)
-                    
+
                     if approve_response.ok:
                         result.was_auto_approved = True
-                        
-                        # Track to completion
-                        logger.info(f"Bug {bug.bug_id} auto-approved, tracking to completion...")
+                        result.codey_task_status = approve_response.task.get("status") if approve_response.task else "plan_approved"
+                        logger.info(f"Bug {bug.bug_id}: plan approved, status={result.codey_task_status}")
+
+                        # 5. Track to completion (execute + verify)
+                        logger.info(f"Bug {bug.bug_id}: tracking to completion...")
                         final_result = self.task_manager.track_task(task_id)
                         result.codey_task_status = final_result.get("status")
                         result.success = final_result.get("status") == "completed"
-                        
+                        logger.info(f"Bug {bug.bug_id}: final status={result.codey_task_status}, success={result.success}")
+
                         # Collect artifacts
                         artifacts_response = self.task_manager.client.list_artifacts(task_id)
                         if artifacts_response.ok and artifacts_response.task:
@@ -553,11 +604,11 @@ class BacklogProcessor:
                     result.success = True  # Successfully processed, just needs manual review
             else:
                 result.success = True  # Successfully processed to planning stage
-            
+
         except Exception as exc:
             logger.exception(f"Error processing bug {bug.bug_id}: {exc}")
             result.error = str(exc)
-        
+
         result.processing_time_ms = int((time.time() - start_time) * 1000)
         return result
 

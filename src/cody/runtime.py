@@ -59,6 +59,49 @@ def check_docker_available(timeout_seconds: float = 5.0) -> CheckResult:
     )
 
 
+def check_git_available() -> CheckResult:
+    """Check whether git is available for workspace isolation."""
+
+    try:
+        result = subprocess.run(
+            ["git", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        if result.returncode == 0:
+            version = result.stdout.strip()
+            return CheckResult(
+                ok=True,
+                status="success",
+                detail=f"Git available ({version}).",
+            )
+        else:
+            return CheckResult(
+                ok=False,
+                status="unavailable",
+                detail=f"Git returned non-zero: {result.stderr or result.stdout}",
+            )
+    except FileNotFoundError:
+        return CheckResult(
+            ok=False,
+            status="unavailable",
+            detail="Git executable not found.",
+        )
+    except subprocess.TimeoutExpired:
+        return CheckResult(
+            ok=False,
+            status="timeout",
+            detail="Git probe timed out.",
+        )
+    except Exception as e:
+        return CheckResult(
+            ok=False,
+            status="error",
+            detail=f"Git check failed: {str(e)}",
+        )
+
+
 def check_writable_path(path_value: str) -> CheckResult:
     """Check whether the configured long-term memory path is writable."""
 
@@ -242,6 +285,7 @@ def get_runtime_health(settings: config.Settings = config.DEFAULT_SETTINGS) -> d
     """Get truthful runtime dependency state for the current configuration."""
 
     docker_check = check_docker_available()
+    git_check = check_git_available()
     memory_check = check_writable_path(settings.long_term_memory_path)
     intent_routing_check = CheckResult(
         ok=True,
@@ -266,7 +310,7 @@ def get_runtime_health(settings: config.Settings = config.DEFAULT_SETTINGS) -> d
         ).to_dict(),
     }
     ready_for_chat = model_checks["primary"]["ok"] or model_checks["fallback"]["ok"]
-    ready_for_execution = docker_check.ok and memory_check.ok
+    ready_for_execution = docker_check.ok and git_check.ok and memory_check.ok
     overall_ok = ready_for_chat and ready_for_execution
 
     return {
@@ -276,6 +320,7 @@ def get_runtime_health(settings: config.Settings = config.DEFAULT_SETTINGS) -> d
         "ready_for_execution": ready_for_execution,
         "checks": {
             "docker": docker_check.to_dict(),
+            "git": git_check.to_dict(),
             "memory_path": memory_check.to_dict(),
             "intent_routing": intent_routing_check.to_dict(),
             "providers": provider_checks,

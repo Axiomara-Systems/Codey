@@ -6,7 +6,7 @@ import subprocess
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SKIP_DIR_NAMES = {".git", ".idea", ".pytest_cache", ".venv", "__pycache__", "node_modules"}
+SKIP_DIR_NAMES = {".git", ".idea", ".pytest_cache", ".venv", "__pycache__", "node_modules", "build", ".cxx", ".gradle"}
 TEST_FILE_SUFFIXES = (
     "_test.py",
     "_spec.py",

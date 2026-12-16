@@ -1,8 +1,18 @@
-"""Supervised fix planning helpers for Codey Slice 6."""
+"""Supervised fix planning helpers for Codey Slice 6.
+
+All plans must comply with the Orty Evolution Contract:
+- §1 User Precedence
+- §2 Self-Evolution Rules  
+- §3 Testing Requirements
+- §4 Security Rules
+- §5 Audit Trail
+"""
 
 from dataclasses import dataclass, field
 import time
 import uuid
+
+from .evolution_contract import check_task_compliance, EvolutionMode
 
 
 @dataclass(frozen=True)
@@ -38,6 +48,7 @@ class FixPlan:
     requires_approval: bool
     approval_status: str  # "pending", "approved", "rejected"
     read_only: bool = True
+    contract_compliance: dict = field(default_factory=dict)
 
 
 def create_fix_plan(
@@ -97,6 +108,15 @@ def create_fix_plan(
     # Infer likely root cause from triage
     likely_root_cause = _infer_root_cause(triage_artifact, task)
 
+    # Check Evolution Contract compliance
+    task_type = task.get("task_type", "bug_report")
+    task_payload = task.get("task_payload", {})
+    compliance = check_task_compliance(
+        task_type=task_type,
+        task_payload=task_payload,
+        proposed_changes=None,  # No changes yet, just planning
+    )
+
     return FixPlan(
         plan_id=plan_id,
         task_id=task["task_id"],
@@ -114,6 +134,7 @@ def create_fix_plan(
         requires_approval=True,
         approval_status="pending",
         read_only=True,
+        contract_compliance=compliance.to_dict(),
     )
 
 

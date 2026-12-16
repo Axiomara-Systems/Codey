@@ -6,6 +6,16 @@ from cody.tasks import TaskStore
 
 
 class TaskStoreTests(unittest.TestCase):
+    def _triage_and_trace_if_needed(self, store: TaskStore, task_id: str) -> dict:
+        triage_artifact = store.triage_task(task_id)
+        tracing_plan = triage_artifact["payload"].get("tracing_plan")
+        if tracing_plan:
+            store.execute_tracing(task_id)
+        return triage_artifact
+
+    def _isolated_workspace(self, artifact: dict) -> Path:
+        return Path(artifact["payload"]["isolated_workspace"])
+
     def test_create_task_persists_and_reloads(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = TaskStore(Path(temp_dir))
@@ -247,7 +257,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Triage and plan
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             
             # Approve the plan
@@ -287,7 +297,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Triage and plan
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             
             # Reject the plan
@@ -366,7 +376,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Triage and plan
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             plan_artifact = store.plan_task(created["task_id"])
             stored_plan = store.get_artifact(created["task_id"], "fix_plan")
 
@@ -397,7 +407,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Triage but don't approve plan
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             
             # Try to execute without approval - should fail
@@ -425,7 +435,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Full workflow: triage -> plan -> approve -> execute
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             store.approve_plan(created["task_id"])
             
@@ -455,7 +465,7 @@ class TaskStoreTests(unittest.TestCase):
             self.assertEqual(patch_artifact["payload"]["result"]["summary"]["success"], 1)
             
             # Verify file was created
-            created_file = workspace / "fix.py"
+            created_file = self._isolated_workspace(patch_artifact) / "fix.py"
             self.assertTrue(created_file.exists())
             self.assertEqual(created_file.read_text(), "def fix(): return True\n")
             
@@ -481,7 +491,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Full workflow: triage -> plan -> approve -> execute -> verify
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             store.approve_plan(created["task_id"])
             store.execute_patch(
@@ -535,7 +545,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Full workflow to verification
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             store.approve_plan(created["task_id"])
             store.execute_patch(
@@ -585,7 +595,7 @@ class TaskStoreTests(unittest.TestCase):
             )
 
             # Triage, plan, approve
-            store.triage_task(created["task_id"])
+            self._triage_and_trace_if_needed(store, created["task_id"])
             store.plan_task(created["task_id"])
             store.approve_plan(created["task_id"])
             
@@ -639,7 +649,7 @@ class TaskStoreTests(unittest.TestCase):
             )
             
             # 2. Triage
-            triage = store.triage_task(created["task_id"])
+            triage = self._triage_and_trace_if_needed(store, created["task_id"])
             self.assertEqual(triage["artifact_type"], "bug_triage")
             
             # 3. Plan

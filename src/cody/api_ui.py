@@ -274,8 +274,8 @@ if FastAPI:
         return render_tasks_list_page(status_filter)
 
 
-    @app.get("/tasks/{task_id}", response_class=HTMLResponse)
-    def task_detail(task_id: str) -> str:
+    @app.get("/tasks/{task_id}/view", response_class=HTMLResponse)
+    def task_detail_view(task_id: str) -> str:
         """Render task detail page."""
         return render_task_detail_page(task_id)
 
@@ -369,6 +369,20 @@ if FastAPI:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+    @app.post("/tasks/{task_id}/trace")
+    def execute_tracing(task_id: str) -> dict:
+        """Execute tracing plan for a triaged task.
+
+        Slice 7: Uses CodeTracer to analyze bug context and find root cause.
+        """
+        try:
+            return TASK_STORE.execute_tracing(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
     @app.get("/tasks/{task_id}/artifacts")
     def list_task_artifacts(task_id: str) -> list[dict]:
         try:
@@ -397,6 +411,18 @@ if FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/tasks/{task_id}/reset")
+    def reset_task(task_id: str) -> dict:
+        """Reset a task status to allow retry after execution failure.
+        
+        This is used when patch application fails and we want to try again
+        with different patches.
+        """
+        try:
+            return TASK_STORE.reset_task_for_retry(task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
     @app.post("/tasks/{task_id}/approve")

@@ -30,6 +30,42 @@ def _build_router() -> llm.LLMRouter:
 TASK_STORE = tasks.TaskStore(config.DEFAULT_SETTINGS.task_store_path)
 
 
+def process_request_line(
+    raw: bytes,
+    *,
+    router: llm.LLMRouter | None = None,
+    client_address: str = "tcp-client",
+) -> dict | None:
+    """Parse one NDJSON line and return the response body.
+
+    Returns ``None`` for blank lines so callers can ignore them.
+    """
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"ok": False, "error": "invalid_encoding"}
+
+    line = decoded.strip()
+    if not line:
+        return None
+
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError:
+        return {"ok": False, "error": "invalid_json"}
+
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "invalid_message_type"}
+
+    request_id = payload.get("request_id") or uuid.uuid4().hex
+    return handle_command(
+        payload,
+        router=router,
+        request_id=request_id,
+        recipient=client_address,
+    )
+
+
 def handle_command(
     payload: dict,
     router: llm.LLMRouter | None = None,
@@ -300,37 +336,15 @@ class NDJSONRequestHandler(socketserver.StreamRequestHandler):
             if not raw:
                 break
 
-            try:
-                decoded = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                self._send_safe({"ok": False, "error": "invalid_encoding"})
-                continue
-
-            line = decoded.strip()
-            if not line:
-                # Ignore blank lines instead of erroring; clients often send them.
-                continue
-
-            try:
-                payload = json.loads(line)
-            except json.JSONDecodeError:
-                self._send_safe({"ok": False, "error": "invalid_json"})
-                continue
-
-            if not isinstance(payload, dict):
-                self._send_safe({"ok": False, "error": "invalid_message_type"})
-                continue
-
-            request_id = payload.get("request_id") or uuid.uuid4().hex
-            recipient = self.client_address[0] if self.client_address else "tcp-client"
-            self._send_safe(
-                handle_command(
-                    payload,
-                    router=self.router,
-                    request_id=request_id,
-                    recipient=recipient,
-                )
+            response = process_request_line(
+                raw,
+                router=self.router,
+                client_address=self.client_address[0] if self.client_address else "tcp-client",
             )
+            if response is None:
+                continue
+
+            self._send_safe(response)
 
     def _send_safe(self, body: dict) -> None:
         try:

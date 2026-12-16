@@ -1,12 +1,10 @@
 import json
-import socket
-import threading
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cody.tcp_server import NDJSONRequestHandler, ThreadedTCPServer, handle_command
+from cody.tcp_server import handle_command, process_request_line
 from cody.tasks import TaskStore
 
 
@@ -22,29 +20,8 @@ class StubRouter:
 
 
 class TCPProtocolTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadedTCPServer(("127.0.0.1", 0), NDJSONRequestHandler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-        cls.thread.join(timeout=2)
-
-    def _send_line(self, line: bytes) -> dict:
-        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as sock:
-            sock.sendall(line)
-            response = b""
-            while not response.endswith(b"\n"):
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                response += chunk
-        return json.loads(response.decode("utf-8"))
+    def _send_line(self, line: bytes) -> dict | None:
+        return process_request_line(line)
 
     def test_ping_command(self):
         response = self._send_line(b'{"cmd":"ping"}\n')

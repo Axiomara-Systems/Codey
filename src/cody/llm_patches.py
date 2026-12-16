@@ -1,0 +1,298 @@
+"""LLM-based patch generation.
+
+Uses the LLM to analyze bugs and generate concrete patches.
+"""
+
+import json
+import logging
+from pathlib import Path
+from typing import Optional
+
+from .llm import OllamaClient, extract_code_block
+from . import workspaces
+
+
+logger = logging.getLogger(__name__)
+
+
+class PatchGeneratorLLM:
+    """Generates patches using LLM analysis."""
+    
+    def __init__(
+        self,
+        workspace_path: str | Path,
+        ollama_endpoint: str = "http://localhost:11434",
+        model: str = "qwen3-coder:480b-cloud",  # Cloud model (no GPU needed)
+        timeout: float = 600.0,  # 5 minutes for cloud inference with full file contents
+    ):
+        self.workspace_path = Path(workspace_path).resolve()
+        self.client = OllamaClient(endpoint=ollama_endpoint, timeout=timeout)
+        self.model = model
+    
+    def generate_patches_for_bug(
+        self,
+        bug_title: str,
+        bug_description: str,
+        triage_result: dict,
+        max_files_to_read: int = 2,
+    ) -> list[dict]:
+        """Generate patches for a bug using LLM.
+        
+        Args:
+            bug_title: Bug report title
+            bug_description: Bug report description
+            triage_result: Triage artifact with subsystem info
+            max_files_to_read: Maximum files to read for context
+            
+        Returns:
+            List of patch operations
+        """
+        # Step 1: Get likely files from triage
+        likely_files = triage_result.get("related_files", [])
+        subsystems = triage_result.get("likely_subsystems", [])
+        
+        # Step 2: Read relevant files
+        file_contents = self._read_relevant_files(
+            likely_files[:max_files_to_read],
+            subsystems,
+        )
+        
+        logger.info(f"Read {len(file_contents)} files for context")
+        
+        # Step 3: Build LLM prompt
+        prompt = self._build_patch_prompt(
+            bug_title,
+            bug_description,
+            triage_result,
+            file_contents,
+        )
+        
+        # Step 4: Call LLM
+        logger.info("Calling LLM for patch generation...")
+        response = self.client.chat(prompt, self.model)
+        
+        if not response.ok:
+            logger.error(f"LLM call failed: {response.error}")
+            return []
+        
+        # Step 5: Parse patches from response
+        patches = self._parse_patches(response.response)
+        logger.info(f"Generated {len(patches)} patches from LLM")
+        
+        return patches
+    
+    def _read_relevant_files(
+        self,
+        likely_files: list[str],
+        subsystems: list[dict],
+    ) -> dict[str, str]:
+        """Read content of relevant files.
+        
+        Args:
+            likely_files: Files identified in triage
+            subsystems: Subsystems identified in triage
+            
+        Returns:
+            Dict of file_path -> content
+        """
+        file_contents = {}
+        
+        # Read likely files directly (bypass workspace boundary for reading)
+        for file_path in likely_files:
+            try:
+                full_path = self.workspace_path / file_path
+                if full_path.exists():
+                    file_contents[file_path] = full_path.read_text(encoding="utf-8")
+            except Exception as e:
+                logger.warning(f"Failed to read {file_path}: {e}")
+        
+        # If no files identified, search for relevant files based on subsystems
+        if not file_contents and subsystems:
+            for subsystem in subsystems[:2]:
+                search_terms = subsystem.get("signals", [])
+                for term in search_terms[:3]:
+                    try:
+                        search_result = workspaces.search_workspace(
+                            str(self.workspace_path),
+                            pattern=term.split()[0] if term else "",  # First word
+                            file_pattern="*.py",
+                        )
+                        if search_result and "results" in search_result:
+                            for result in search_result["results"][:2]:
+                                file_path = result.get("file", "")
+                                if file_path and file_path not in file_contents:
+                                    full_path = self.workspace_path / file_path
+                                    if full_path.exists():
+                                        file_contents[file_path] = full_path.read_text(encoding="utf-8")
+                    except Exception as e:
+                        logger.warning(f"Search failed: {e}")
+        
+        return file_contents
+    
+    def _build_patch_prompt(
+        self,
+        bug_title: str,
+        bug_description: str,
+        triage_result: dict,
+        file_contents: dict[str, str],
+    ) -> str:
+        """Build LLM prompt for patch generation.
+        
+        Args:
+            bug_title: Bug report title
+            bug_description: Bug report description
+            triage_result: Triage artifact
+            file_contents: Content of relevant files
+            
+        Returns:
+            LLM prompt string
+        """
+        # Build file context
+        files_context = "\n\n".join([
+            f"### File: {file_path}\n```python\n{content}\n```"
+            for file_path, content in file_contents.items()
+        ])
+        
+        # Build triage context
+        subsystems = triage_result.get("likely_subsystems", [])
+        top_subsystem = subsystems[0]["label"] if subsystems else "unknown"
+        confidence = triage_result.get("confidence", 0.5)
+        
+        prompt = f"""You are a senior software engineer fixing a bug. Generate a concrete patch.
+
+## Bug Report
+**Title:** {bug_title}
+**Description:** {bug_description}
+
+## Triage Analysis
+**Likely Subsystem:** {top_subsystem}
+**Confidence:** {confidence:.0%}
+
+## Relevant Files
+{files_context if files_context else "No files were identified. Make your best guess based on the bug description."}
+
+## Task
+Generate a concrete patch to fix this bug. You MUST:
+
+1. Identify the specific file(s) to modify
+2. Identify the specific line(s) to change
+3. Show the OLD code (what to remove)
+4. Show the NEW code (what to add)
+
+## Output Format
+Generate patches in unified diff format:
+
+```diff
+--- a/path/to/file.py
++++ b/path/to/file.py
+@@ -line,count +line,count @@
+-old code to remove
++new code to add
+```
+
+## Requirements
+- Patches must be complete and syntactically correct
+- Include enough context to locate the change
+- Only change what's necessary to fix the bug
+- If unsure, make a reasonable guess and note it
+
+Generate the patch now:"""
+        
+        return prompt
+    
+    def _parse_patches(self, llm_response: str) -> list[dict]:
+        """Parse patches from LLM response.
+        
+        Args:
+            llm_response: LLM response text
+            
+        Returns:
+            List of patch operations
+        """
+        patches = []
+        
+        # Extract diff blocks
+        diff_pattern = r"```diff\n(.*?)```"
+        import re
+        diff_blocks = re.findall(diff_pattern, llm_response, re.DOTALL)
+        
+        for diff_text in diff_blocks:
+            patch = self._parse_diff(diff_text)
+            if patch:
+                patches.append(patch)
+        
+        # If no diff format, try to extract file and changes
+        if not patches:
+            patch = self._parse_loose_changes(llm_response)
+            if patch:
+                patches.append(patch)
+        
+        return patches
+    
+    def _parse_diff(self, diff_text: str) -> dict | None:
+        """Parse a unified diff into a patch operation.
+        
+        Args:
+            diff_text: Unified diff text
+            
+        Returns:
+            Patch operation dict or None
+        """
+        lines = diff_text.strip().split("\n")
+        
+        file_path = None
+        old_lines = []
+        new_lines = []
+        
+        for line in lines:
+            if line.startswith("--- a/"):
+                file_path = line[6:]
+            elif line.startswith("+++ b/"):
+                pass  # Already have file path
+            elif line.startswith("-"):
+                old_lines.append(line[1:])
+            elif line.startswith("+"):
+                new_lines.append(line[1:])
+        
+        if file_path and (old_lines or new_lines):
+            return {
+                "operation_type": "modify",
+                "file_path": file_path,
+                "old_content": "\n".join(old_lines) if old_lines else None,
+                "new_content": "\n".join(new_lines) if new_lines else None,
+                "description": "LLM-generated patch",
+            }
+        
+        return None
+    
+    def _parse_loose_changes(self, response: str) -> dict | None:
+        """Parse loose change descriptions from LLM.
+        
+        Args:
+            response: LLM response text
+            
+        Returns:
+            Patch operation dict or None
+        """
+        # Look for patterns like "change file.py line X from A to B"
+        import re
+        
+        # Pattern: file name
+        file_match = re.search(r"file[:\s]+([^\s\n]+\.py)", response, re.IGNORECASE)
+        if not file_match:
+            return None
+        
+        file_path = file_match.group(1)
+        
+        # Pattern: old -> new
+        change_match = re.search(r"from\s+`?([^`]+)`?\s+to\s+`?([^`]+)`?", response)
+        if change_match:
+            return {
+                "operation_type": "modify",
+                "file_path": file_path,
+                "old_content": change_match.group(1).strip(),
+                "new_content": change_match.group(2).strip(),
+                "description": "LLM-generated patch",
+            }
+        
+        return None

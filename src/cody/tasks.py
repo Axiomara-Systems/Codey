@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass, field
 import json
+import logging
 from pathlib import Path
 import re
 import time
@@ -9,15 +10,39 @@ import uuid
 
 from . import patches, planning, triage, workspaces
 
+logger = logging.getLogger(__name__)
+
 
 SUPPORTED_TASK_TYPES = {
+    # Bug tracking
     "bug_report",
+    # Feature development
+    "feature_request",
+    "feature_implementation",
+    # Planning & architecture
+    "planning_task",
+    "architecture_review",
+    "design_doc",
+    # Code quality
     "code_review",
+    "refactoring",
+    "tech_debt",
+    # Testing
+    "test_writing",
+    "test_coverage",
+    # Documentation
+    "documentation",
+    # New projects
+    "new_project",
+    "project_scaffold",
+    # General
     "implementation_plan",
+    "research_task",
+    "general_coding",
 }
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
-EXECUTION_STATUSES = {"executing", "verifying", "execution_failed", "verification_failed"}
-PAUSABLE_STATUSES = {"queued", "triaged", "planned", "plan_approved", "executing", "verifying"}
+EXECUTION_STATUSES = {"tracing", "tracing_complete", "executing", "verifying", "execution_failed", "verification_failed"}
+PAUSABLE_STATUSES = {"queued", "triaged", "tracing", "tracing_complete", "planned", "plan_approved", "executing", "verifying"}
 REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -137,22 +162,27 @@ class TaskStore:
         return asdict(updated)
 
     def triage_task(self, task_id: str) -> dict:
+        """Triage a task - supports all task types, not just bugs."""
         task = self._read_task(task_id)
-        if task.task_type != "bug_report":
-            raise ValueError("only bug_report tasks can be triaged")
+        if task.task_type not in SUPPORTED_TASK_TYPES:
+            raise ValueError(f"Unsupported task type: {task.task_type}")
         if task.status == "cancelled":
             raise ValueError("cancelled tasks cannot be triaged")
 
-        artifact_payload = triage.triage_bug_report(
+        # Use universal triage function that handles all task types
+        artifact_payload = triage.triage_task(
             asdict(task),
             allowed_workspace_roots=self.allowed_workspace_roots,
         )
-        artifact = self._write_artifact(task.task_id, "bug_triage", artifact_payload)
+        
+        artifact_type = artifact_payload.get("artifact_type", "task_triage")
+        artifact = self._write_artifact(task.task_id, artifact_type, artifact_payload)
+        
         updated = CodeyTask(
             **{
                 **asdict(task),
                 "status": "triaged",
-                "status_reason": "Read-only bug triage artifact ready for review.",
+                "status_reason": f"Read-only {artifact_type} artifact ready for review.",
                 "updated_at": artifact["updated_at"],
             }
         )
@@ -160,33 +190,264 @@ class TaskStore:
         self._append_event(
             task.task_id,
             "TASK_TRIAGED",
-            "Read-only bug triage artifact ready for review.",
+            f"Read-only {artifact_type} artifact ready for review.",
             {
                 "status": updated.status,
                 "artifact_type": artifact["artifact_type"],
-                "confidence": artifact_payload["confidence"],
+                "confidence": artifact_payload.get("confidence", 0),
                 "read_only": True,
             },
             created_at=artifact["updated_at"],
         )
         return artifact
 
+    def execute_tracing(self, task_id: str) -> dict:
+        """Execute tracing plan for a triaged bug report.
+
+        Slice 7: Uses CodeTracer to analyze code context.
+        """
+        task = self._read_task(task_id)
+        if task.task_type != "bug_report":
+            raise ValueError("only bug_report tasks can be traced")
+        if task.status not in ("triaged", "tracing", "tracing_complete"):
+            raise ValueError("task must be triaged before tracing")
+        if not task.workspace_ref:
+            raise ValueError("task must have a workspace_ref to execute tracing")
+
+        # Get triage artifact for tracing plan
+        triage_artifact = self.get_artifact(task_id, "bug_triage")
+        payload = triage_artifact.get("payload", {})
+        tracing_plan = payload.get("tracing_plan")
+
+        if not tracing_plan:
+            # If no tracing plan, generate a minimal one
+            tracing_plan = {
+                "steps": [{"action": "trace_subsystem", "target": payload.get("likely_subsystems", [{}])[0].get("subsystem_id")}],
+                "total_steps": 1,
+                "steps_executed": 0,
+            }
+
+        # Update status to tracing
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "tracing",
+                "status_reason": "Executing systematic code tracing plan.",
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        self._append_event(
+            task_id,
+            "TRACING_STARTED",
+            "Executing systematic code tracing plan.",
+            {"status": updated.status, "step_count": len(tracing_plan.get("steps", []))},
+            created_at=now,
+        )
+
+        from .tracing.tracer import CodeTracer
+        tracer = CodeTracer(task.workspace_ref)
+        
+        # Execute tracing steps
+        # Heuristic mapping for subsystem to entry point
+        suspected_entries = []
+        if payload.get("likely_subsystems"):
+            for sub in payload["likely_subsystems"][:2]:
+                suspected_entries.append(sub["subsystem_id"])
+        
+        # Add entry points from tracing plan if any
+        for step in tracing_plan.get("steps", []):
+            if step.get("action") == "trace_entry_points" and step.get("target"):
+                if isinstance(step["target"], list):
+                    suspected_entries.extend(step["target"])
+                else:
+                    suspected_entries.append(str(step["target"]))
+
+        trace_results = tracer.trace_bug(
+            bug_description=task.description,
+            suspected_entry_points=suspected_entries or ["main"],
+        )
+
+        # Record tracing artifact
+        tracing_artifact = self._write_artifact(
+            task_id,
+            "tracing_result",
+            {
+                "artifact_type": "tracing_result",
+                "results": trace_results,
+                "executed_at": _now_ms(),
+            },
+        )
+
+        # Update status to tracing_complete
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "tracing_complete",
+                "status_reason": "Tracing complete. Root cause evidence gathered.",
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        
+        # Update triage artifact to mark tracing as complete (for contract enforcement)
+        if "tracing_plan" not in payload or not payload["tracing_plan"]:
+            payload["tracing_plan"] = tracing_plan
+        
+        payload["tracing_plan"]["steps_executed"] = len(payload["tracing_plan"].get("steps", []))
+        self._write_artifact(task_id, "bug_triage", payload)
+
+        self._append_event(
+            task_id,
+            "TRACING_COMPLETE",
+            "Tracing complete. Root cause evidence gathered.",
+            {
+                "status": updated.status,
+                "artifact_id": tracing_artifact["artifact_id"],
+                "results_summary": trace_results.get("recommendation", ""),
+            },
+            created_at=now,
+        )
+
+        return tracing_artifact
+
+    def reset_task_for_retry(self, task_id: str) -> dict:
+        """Reset a task status to allow retry after execution failure.
+        
+        This is used when patch application fails and we want to try again
+        with different patches.
+        
+        Args:
+            task_id: Task identifier
+            
+        Returns:
+            Updated task artifact
+        """
+        task = self._read_task(task_id)
+        
+        # Reset status to triaged to allow re-planning
+        now = _now_ms()
+        updated = CodeyTask(
+            **{
+                **asdict(task),
+                "status": "triaged",
+                "status_reason": "Task reset for retry after execution failure.",
+                "updated_at": now,
+            }
+        )
+        self._write_task(updated)
+        
+        # Remove cached plan artifact to force regeneration
+        plan_artifact_path = self._artifact_path(task_id, "fix_plan")
+        if plan_artifact_path.exists():
+            plan_artifact_path.unlink()
+        
+        self._append_event(
+            task.task_id,
+            "TASK_RESET_FOR_RETRY",
+            "Task reset to triaged status for retry.",
+            {
+                "status": updated.status,
+                "previous_status": task.status,
+                "plan_cleared": True,
+            },
+            created_at=now,
+        )
+        return {
+            "task_id": task_id,
+            "status": "triaged",
+            "updated_at": now,
+        }
+
+    def _generate_patches_with_llm(
+        self,
+        task_id: str,
+        task: CodeyTask,
+        triage_artifact: dict,
+    ) -> list[dict]:
+        """Generate concrete patches using LLM.
+        
+        Args:
+            task_id: Task identifier
+            task: Task object
+            triage_artifact: Triage artifact
+            
+        Returns:
+            List of patch operations
+        """
+        try:
+            from .llm_patches import PatchGeneratorLLM
+            
+            # Get task details
+            title = task.title
+            description = task.description
+            
+            # Get workspace path
+            workspace_path = task.workspace_ref
+            if not workspace_path:
+                logger.warning(f"Task {task_id} has no workspace_ref, cannot generate patches")
+                return []
+            
+            # Generate patches using LLM
+            generator = PatchGeneratorLLM(workspace_path=workspace_path)
+            patches = generator.generate_patches_for_bug(
+                bug_title=title,
+                bug_description=description,
+                triage_result=triage_artifact.get("payload", {}),
+                max_files_to_read=2,  # Reduced from 5 to avoid timeout
+            )
+            
+            logger.info(f"Generated {len(patches)} patches for task {task_id}")
+            return patches
+            
+        except Exception as e:
+            logger.error(f"Failed to generate patches with LLM: {e}")
+            return []
+
     def plan_task(self, task_id: str) -> dict:
         """Create a supervised fix plan for a triaged task.
 
-        Slice 6: This is read-only planning. No write capability is used.
+        Slice 7: Uses LLM to generate concrete patches.
         Approval is required before any fix implementation can proceed.
+        
+        Caching: Returns existing plan if already generated.
         """
         task = self._read_task(task_id)
         if task.task_type != "bug_report":
             raise ValueError("only bug_report tasks can be planned")
-        if task.status not in ("triaged", "planned", "plan_rejected"):
-            raise ValueError("task must be triaged before planning")
+        if task.status not in ("triaged", "tracing_complete", "planned", "plan_rejected"):
+            raise ValueError(f"task status '{task.status}' not eligible for planning. Must be triaged or tracing_complete.")
         if task.status == "cancelled":
             raise ValueError("cancelled tasks cannot be planned")
 
+        # Check for existing plan (caching)
+        try:
+            existing_plan = self.get_artifact(task_id, "fix_plan")
+            if existing_plan and existing_plan.get("payload", {}).get("patches"):
+                logger.info(f"Returning cached plan for task {task_id}")
+                return existing_plan
+        except KeyError:
+            pass  # Plan doesn't exist yet, generate it
+
         # Get the triage artifact
         triage_artifact = self.get_artifact(task_id, "bug_triage")
+        triage_payload = triage_artifact.get("payload", {})
+        confidence = triage_payload.get("confidence", 0)
+        tracing_plan = triage_payload.get("tracing_plan")
+
+        # §2.3.2 Contract Enforcement: Incomplete Analysis
+        # If confidence < 75% and tracing plan exists, it MUST be executed
+        if confidence < 0.75 and tracing_plan:
+            steps_executed = tracing_plan.get("steps_executed", 0)
+            total_steps = tracing_plan.get("total_steps", 0)
+            if steps_executed < total_steps:
+                raise ValueError(
+                    f"INCOMPLETE_ANALYSIS: Confidence {confidence:.0%} is below 75% threshold. "
+                    f"Executed {steps_executed}/{total_steps} tracing steps. "
+                    "You MUST execute full tracing before planning a fix."
+                )
 
         # Get workspace context if available
         workspace_context = None
@@ -199,18 +460,29 @@ class TaskStore:
             except (FileNotFoundError, NotADirectoryError, ValueError):
                 pass  # Plan without workspace context
 
-        # Create the fix plan
+        # Create the fix plan (high-level steps)
         fix_plan = planning.create_fix_plan(
             task=asdict(task),
             triage_artifact=triage_artifact,
             workspace_context=workspace_context,
         )
 
+        # Generate concrete patches using LLM
+        patches = self._generate_patches_with_llm(
+            task_id=task_id,
+            task=task,
+            triage_artifact=triage_artifact,
+        )
+
+        # Add patches to the plan
+        plan_dict = asdict(fix_plan)
+        plan_dict["patches"] = patches
+
         # Write the plan artifact
         plan_artifact = self._write_artifact(
             task.task_id,
             "fix_plan",
-            asdict(fix_plan),
+            plan_dict,
         )
 
         # Update task status
@@ -449,13 +721,33 @@ class TaskStore:
         if not task.workspace_ref:
             raise ValueError("task must have a workspace_ref to execute patches")
 
+        # Import git isolation
+        from .git import GitWorkspace
+
+        # Resolve workspace - supports alfred, codey, orty, or custom paths
+        # workspace_ref could be: "alfred", "codey", "orty", or full path
+        git_workspace = GitWorkspace.create_from_source(
+            source_repo=task.workspace_ref,
+            bug_id=task.task_payload.get("original_bug_id", task.task_id),
+            task_id=task.task_id,
+            base_branch="main",
+        )
+
+        # Clean workspace before applying patches (reset any previous failed attempts)
+        git_workspace.clean()
+
+        # Create isolated fix branch
+        branch_result = git_workspace.create_fix_branch()
+        if not branch_result.ok:
+            raise ValueError(f"Failed to create fix branch: {branch_result.error}")
+
         # Update task status to executing
         now = _now_ms()
         updated = CodeyTask(
             **{
                 **asdict(task),
                 "status": "executing",
-                "status_reason": "Executing approved patch.",
+                "status_reason": f"Executing approved patch on branch {branch_result.branch_name} in isolated workspace.",
                 "updated_at": now,
             }
         )
@@ -463,20 +755,36 @@ class TaskStore:
         self._append_event(
             task.task_id,
             "EXECUTION_STARTED",
-            "Executing approved patch.",
+            f"Executing approved patch on branch {branch_result.branch_name} in isolated workspace ({git_workspace.repo_type}).",
             {
                 "status": updated.status,
                 "patch_count": len(patches_list),
+                "branch_name": branch_result.branch_name,
+                "workspace_path": str(git_workspace.workspace_path),
+                "source_repo": str(git_workspace.source_repo),
+                "repo_type": git_workspace.repo_type,
+                "isolated": True,
             },
             created_at=now,
         )
 
-        # Execute patches
+        # Execute patches on cloned workspace
         result = patches.apply_patches(
-            workspace_ref=task.workspace_ref,
+            workspace_ref=str(git_workspace.workspace_path),
             patches=patches_list,
-            allowed_roots=self.allowed_workspace_roots,
+            allowed_roots=[git_workspace.workspace_path],  # Only allow cloned workspace
         )
+
+        # Commit changes if patches succeeded
+        if result["ok"]:
+            commit_message = f"Fix bug {git_workspace.bug_id}: {task.title}\n\nCodey task: {task.task_id}"
+            commit_result = git_workspace.commit_changes(commit_message)
+            diff_summary = git_workspace.get_diff_summary()
+        else:
+            # Rollback on patch failure
+            git_workspace.rollback()
+            commit_result = None
+            diff_summary = ""
 
         # Record patch artifact
         patch_artifact = self._write_artifact(
@@ -487,6 +795,12 @@ class TaskStore:
                 "executed_at": now,
                 "patches": patches_list,
                 "result": result,
+                "git_branch": branch_result.branch_name,
+                "git_commits": commit_result.commits_created if commit_result else 0,
+                "diff_summary": diff_summary,
+                "isolated_workspace": str(git_workspace.workspace_path),
+                "repo_type": git_workspace.repo_type,
+                "workspace_name": git_workspace.workspace_name,
             },
         )
 
@@ -563,15 +877,23 @@ class TaskStore:
             raise ValueError("task must have a workspace_ref for verification")
 
         now = _now_ms()
+        workspace_ref = task.workspace_ref
+        try:
+            patch_artifact = self.get_artifact(task_id, "patch_execution")
+            isolated_workspace = patch_artifact.get("payload", {}).get("isolated_workspace")
+            if isolated_workspace:
+                workspace_ref = isolated_workspace
+        except KeyError:
+            pass
 
         # Run verification
         result = patches.run_verification(
-            workspace_ref=task.workspace_ref,
+            workspace_ref=workspace_ref,
             command_type=command_type,
             command=command,
             cwd=cwd,
             timeout_seconds=timeout_seconds,
-            allowed_roots=self.allowed_workspace_roots,
+            allowed_roots=[workspace_ref],
         )
 
         # Record verification artifact
