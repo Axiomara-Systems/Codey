@@ -1,5 +1,6 @@
 """FastAPI UI entrypoint for Cody."""
 
+from pathlib import Path
 import logging
 import textwrap
 
@@ -34,6 +35,13 @@ def _build_router() -> llm.LLMRouter:
 
 ROUTER = _build_router()
 TASK_STORE = tasks.TaskStore(config.DEFAULT_SETTINGS.task_store_path)
+from . import loop as codey_loop_module  # noqa: E402
+
+CODEY_LOOP = codey_loop_module.CodeyLoop(
+    TASK_STORE,
+    state_path=Path(config.DEFAULT_SETTINGS.task_store_path).parent / "loop_state.json",
+    schedule=codey_loop_module.schedule_from_env(),
+)
 
 try:
     from fastapi import FastAPI
@@ -163,6 +171,19 @@ def render_chat_page() -> str:
 
 if FastAPI:
     app = FastAPI(title="Cody API UI")
+
+    @app.on_event("startup")
+    async def _start_loop() -> None:
+        if codey_loop_module.enabled_from_env():
+            CODEY_LOOP.start()
+
+    @app.on_event("shutdown")
+    async def _stop_loop() -> None:
+        await CODEY_LOOP.stop()
+
+    @app.get("/loop/status")
+    def loop_status() -> dict:
+        return CODEY_LOOP.status()
 
 
     class ChatRequest(BaseModel):

@@ -8,7 +8,7 @@ import re
 import time
 import uuid
 
-from . import patches, planning, triage, workspaces
+from . import fix_verification, patches, planning, triage, workspaces
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ SUPPORTED_TASK_TYPES = {
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 EXECUTION_STATUSES = {"tracing", "tracing_complete", "executing", "verifying", "execution_failed", "verification_failed"}
 PAUSABLE_STATUSES = {"queued", "triaged", "tracing", "tracing_complete", "planned", "plan_approved", "executing", "verifying"}
+FIX_VERIFICATION = "fix"  # command_type that asks Codey to judge the fix itself
 REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -878,23 +879,33 @@ class TaskStore:
 
         now = _now_ms()
         workspace_ref = task.workspace_ref
+        patch_payload: dict = {}
         try:
             patch_artifact = self.get_artifact(task_id, "patch_execution")
-            isolated_workspace = patch_artifact.get("payload", {}).get("isolated_workspace")
+            patch_payload = patch_artifact.get("payload", {})
+            isolated_workspace = patch_payload.get("isolated_workspace")
             if isolated_workspace:
                 workspace_ref = isolated_workspace
         except KeyError:
             pass
 
-        # Run verification
-        result = patches.run_verification(
-            workspace_ref=workspace_ref,
-            command_type=command_type,
-            command=command,
-            cwd=cwd,
-            timeout_seconds=timeout_seconds,
-            allowed_roots=[workspace_ref],
-        )
+        if command_type == FIX_VERIFICATION:
+            # The command is ignored: Codey chooses how to judge a fix, by comparing the project's tests before and after.
+            source_path, _ = workspaces.resolve_workspace_ref(task.workspace_ref, allowed_roots=[task.workspace_ref])
+            fixed_path, _ = workspaces.resolve_workspace_ref(workspace_ref, allowed_roots=[workspace_ref])
+            result = fix_verification.verify_fix(
+                source_path, fixed_path, patch_payload.get("patches", []),
+                timeout_seconds=max(timeout_seconds, fix_verification.DEFAULT_TIMEOUT_SECONDS),
+            )
+        else:
+            result = patches.run_verification(
+                workspace_ref=workspace_ref,
+                command_type=command_type,
+                command=command,
+                cwd=cwd,
+                timeout_seconds=timeout_seconds,
+                allowed_roots=[workspace_ref],
+            )
 
         # Record verification artifact
         verification_artifact = self._write_artifact(
@@ -916,7 +927,7 @@ class TaskStore:
                 **{
                     **asdict(task),
                     "status": "completed",
-                    "status_reason": f"Verification ({command_type}) passed.",
+                    "status_reason": result.get("reason") or f"Verification ({command_type}) passed.",
                     "updated_at": _now_ms(),
                 }
             )
@@ -938,7 +949,10 @@ class TaskStore:
                 **{
                     **asdict(task),
                     "status": "verification_failed",
-                    "status_reason": f"Verification ({command_type}) failed.",
+                    "status_reason": (
+                        f"Fix not verified ({result['verdict']}): {result['reason']}"
+                        if result.get("verdict") else f"Verification ({command_type}) failed."
+                    ),
                     "updated_at": _now_ms(),
                 }
             )
@@ -952,6 +966,7 @@ class TaskStore:
                     "command_type": command_type,
                     "exit_code": result["exit_code"],
                     "error": result.get("error", "non-zero-exit"),
+                    "verdict": result.get("verdict"),
                 },
                 created_at=updated.updated_at,
             )

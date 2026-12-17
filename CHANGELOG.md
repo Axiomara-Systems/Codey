@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-17
+
+- Fix verification now judges the fix instead of trusting one command: `command_type: "fix"` runs the project's tests in the untouched source workspace and in the fixed clone and compares them test by test (`src/cody/fix_verification.py`). Verdicts: `verified` (a test that failed before passes now, nothing new fails), `no_regression`, `unproven`, `regressed`, `error`. Only `verified` completes the task; the others leave it `verification_failed` with the verdict as the reason. Only pytest projects can be run; Gradle and npm projects get an `error` verdict that says so. Explicit commands still work as before.
+- Codey has a background loop (`src/cody/loop.py`, off unless `CODEY_LOOP_ENABLED=true`, status at `GET /loop/status`): verifies tasks left in `verifying`, records stalled tasks once, and reports old isolated workspaces. It starts no new work and deletes nothing.
+
+
 ## [0.2.0] - 2026-02-26
 
 ### Added
