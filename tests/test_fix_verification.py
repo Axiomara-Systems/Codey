@@ -64,8 +64,9 @@ def test_a_project_the_method_cannot_run_is_never_called_verified(tmp_path):
     fixed = tmp_path / "android-fixed"
     shutil.copytree(source, fixed)
     result = fv.verify_fix(source, fixed, [{"file_path": "App.kt"}])
-    assert result["ok"] is False and result["verdict"] == "error"
-    assert "gradle" in result["after"]["summary"]
+    # Gradle projects are judged by gradle_runner now; with no unit test reaching the change nothing is proven
+    assert result["ok"] is False and result["verdict"] == "unproven"
+    assert "no unit test reaches" in result["after"]["summary"]
 
 
 def test_a_suite_that_cannot_start_on_the_fixed_code_is_an_error_not_a_pass(tmp_path):
