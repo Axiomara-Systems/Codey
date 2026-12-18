@@ -9,6 +9,7 @@ import time
 import uuid
 
 from . import fix_verification, patches, planning, triage, workspaces
+from . import delivery
 
 logger = logging.getLogger(__name__)
 
@@ -944,6 +945,8 @@ class TaskStore:
                 },
                 created_at=updated.updated_at,
             )
+            if command_type == FIX_VERIFICATION:
+                self._deliver_verified_fix(updated, source_path, fixed_path, result)
         else:
             updated = CodeyTask(
                 **{
@@ -972,6 +975,30 @@ class TaskStore:
             )
 
         return verification_artifact
+
+    def _deliver_verified_fix(self, task: CodeyTask, source_path, fixed_path, result: dict) -> dict:
+        """Final step of a verified fix: offer it to the project as a branch in its canonical repository.
+
+        Never changes the task's status (the fix is verified either way); the outcome is an artifact, an event, and
+        a note in the status reason, so whoever reads the task can see whether the fix is waiting in the project.
+        """
+        outcome = delivery.deliver(
+            fixed_path, source_path, task_id=task.task_id, title=task.title, result=result,
+            bundle_dir=self._artifacts_dir(task.task_id),
+        )
+        self._write_artifact(task.task_id, "delivery", {"artifact_type": "delivery", **outcome})
+        if outcome["ok"]:
+            note = f"Delivered as branch {outcome['branch']} in {outcome['remote']}."
+            event = "FIX_DELIVERED"
+        else:
+            where = f" Saved as bundle {outcome['bundle']}." if outcome["bundle"] else ""
+            note = f"Verified, but not delivered: {outcome['error']}.{where}"
+            event = "FIX_DELIVERY_FAILED"
+        current = self._read_task(task.task_id)
+        self._write_task(CodeyTask(**{**asdict(current), "status_reason": f"{current.status_reason} {note}".strip(),
+                                      "updated_at": _now_ms()}))
+        self._append_event(task.task_id, event, note, {k: outcome[k] for k in ("branch", "remote", "commit", "bundle", "error")})
+        return outcome
 
     def list_artifacts(self, task_id: str) -> list[dict]:
         self._ensure_task_exists(task_id)

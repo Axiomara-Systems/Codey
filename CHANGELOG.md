@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-17 (delivery)
+- New `cody.delivery`: the last step of a verified fix. After a `fix` verification returns `verified`, the fix branch is pushed to the project's canonical repository (the `origin` of Codey's reference clone) as a new branch `codey/fix-<task>-<slug>`, with the verification evidence (verdict, fixed tests, changed files) added to the commit message. Never pushes to an existing project branch, never merges.
+- If the push is not possible (no write access, remote unreachable) the fix is saved as a git bundle in the task's artifacts; the task stays `completed`, with a `delivery` artifact, a `FIX_DELIVERED` / `FIX_DELIVERY_FAILED` event, and a note in `status_reason`.
+- Codey's user needs write access to the canonical repos' `.git` for the push to land; without it every delivery falls back to a bundle.
+
 ## 2026-12-17 (knowledge index)
 - New `cody.knowledge`: Codey's own repository index, self-contained (SQLite + tree-sitter, no dependency on any other program). One database per repo under `data/knowledge/`: files, symbols (Python, Kotlin, C/C++), import edges with resolution status, and durable notes that survive refreshes. Incremental refresh with stale detection, 1 MB per-file cap, fail-quiet parsing (a missing grammar or a syntax error never breaks a refresh; Kotlin gets a line-scan fallback where the grammar loses declarations). Queries: find/search symbols, symbol at a line (innermost first), imports and importers, blast radius, per-file context.
 - Loop job `knowledge_refresh` (`CODEY_LOOP_KNOWLEDGE_SECONDS`, default 900) refreshes every repo in `CODEY_KNOWLEDGE_REPOS="name=/path,..."`.
