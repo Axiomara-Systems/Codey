@@ -159,14 +159,14 @@ def _verdict(verdict, ok, reason, baseline, after, files, covered, new_failures=
     }
 
 
-def verify_fix(source_workspace: Path, fixed_workspace: Path, patches: list[dict], *, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS) -> dict:
+def verify_fix(source_workspace: Path, fixed_workspace: Path, patches: list[dict], *, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS, bug: dict | None = None) -> dict:
     runner = detect_runner(fixed_workspace)
     if runner == "gradle":
         from . import gradle_runner
 
         return gradle_runner.verify_fix_gradle(
             source_workspace, fixed_workspace, patches,
-            timeout_seconds=max(timeout_seconds, gradle_runner.DEFAULT_GRADLE_TIMEOUT_SECONDS),
+            timeout_seconds=max(timeout_seconds, gradle_runner.DEFAULT_GRADLE_TIMEOUT_SECONDS), bug=bug,
         )
     files = changed_files(patches)
     baseline = run_suite(source_workspace, runner, timeout_seconds=timeout_seconds)

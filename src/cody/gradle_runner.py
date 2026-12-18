@@ -132,7 +132,7 @@ def gradle_environment() -> dict:
         env["ANDROID_HOME"] = env["ANDROID_SDK_ROOT"] = sdk
     java = os.environ.get("CODEY_JAVA_HOME")
     if not java:
-        candidates = sorted(Path("/usr/lib/jvm").glob("*21*")) if Path("/usr/lib/jvm").is_dir() else []
+        candidates = [c for c in sorted(Path("/usr/lib/jvm").glob("*21*")) if (c / "bin" / "java").is_file()] if Path("/usr/lib/jvm").is_dir() else []
         java = os.environ.get("JAVA_HOME") or (str(candidates[0]) if candidates else "")
     if java:
         env["JAVA_HOME"] = java
@@ -245,20 +245,131 @@ def _git(workspace: Path, *args: str, check: bool = True) -> str:
     return done.stdout.strip()
 
 
+COMPILE_ERROR = re.compile(r"^(?:e: |error: )(.+)$", re.MULTILINE)   # kotlinc "e: ..." and kapt/javac "error: ..."
+AUTHOR_ATTEMPTS = 2
+
+
+def compile_task(workspace: Path, directory: str) -> str:
+    for name in ("build.gradle.kts", "build.gradle"):
+        build_file = workspace / directory / name
+        if build_file.is_file():
+            text = build_file.read_text(encoding="utf-8", errors="replace")
+            if "com.android" in text:
+                return "compileDebugKotlin"
+            return "compileKotlin" if "kotlin" in text else "compileJava"
+    return "compileKotlin"
+
+
+def compile_check(workspace: Path, files: list[str], mods: list[tuple[str, str]], *, env: dict | None,
+                  timeout_seconds: int) -> dict:
+    """Does the changed code still compile?  {"status": ok|broken|unknown, "detail": first error / reason}."""
+    directories = dict(mods)
+    targets: list[str] = []
+    for changed in files:
+        if not changed.endswith(SOURCE_EXTENSIONS) or is_unit_test_path(changed) or is_device_test_path(changed):
+            continue
+        module, directory = module_of(changed, mods)
+        task = compile_task(workspace, directories.get(module, directory))
+        target = f"{module}:{task}" if module != ":" else task
+        if target not in targets:
+            targets.append(target)
+    if not targets:
+        return {"status": "ok", "detail": "no compiled source changed"}
+    wrapper = workspace / "gradlew"
+    if not wrapper.is_file():
+        return {"status": "unknown", "detail": "the project has no gradlew wrapper"}
+    wrapper.chmod(wrapper.stat().st_mode | 0o111)
+    java = (env or {}).get("JAVA_HOME")
+    command = [str(wrapper), "--no-daemon", "-q", *([f"-Dorg.gradle.java.home={java}"] if java else []), *targets]
+    try:
+        done = subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        return {"status": "unknown", "detail": f"compiling timed out after {timeout_seconds}s"}
+    except OSError as exc:
+        return {"status": "unknown", "detail": f"could not start gradle: {exc}"}
+    if done.returncode == 0:
+        return {"status": "ok", "detail": "compiled: " + ", ".join(targets)}
+    output = (done.stdout or "") + "\n" + (done.stderr or "")
+    errors = COMPILE_ERROR.findall(output)
+    if errors:
+        shown = errors[0].replace("file://" + str(workspace) + "/", "")
+        return {"status": "broken", "detail": shown[:300], "errors": len(errors)}
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    wrong = next((lines[i + 1] for i, ln in enumerate(lines[:-1]) if "went wrong" in ln), lines[-1] if lines else "no output")
+    return {"status": "unknown", "detail": f"gradle failed before compiling: {wrong}"[:300]}
+
+
+def _author_regression_test(fixed: Path, files: list[str], mods: list[tuple[str, str]], bug: dict, env: dict | None,
+                            timeout_seconds: int, author=None) -> dict:
+    """Write, commit and try a regression test.  {"ok": True, path, class, module, after} or {"ok": False, "note"}."""
+    from . import test_authoring
+
+    author = author or test_authoring.generate
+    sources = [f for f in files if f.endswith(SOURCE_EXTENSIONS) and not is_unit_test_path(f) and not is_device_test_path(f)
+               and (fixed / f).is_file()]
+    if not sources:
+        return {"ok": False, "note": "the fix changed no source file a test could reach"}
+    changed = sources[0]
+    module, directory = module_of(changed, mods)
+    base = _git(fixed, "merge-base", "HEAD", "origin/HEAD", check=False)
+    diff = _git(fixed, "diff", base, "HEAD", "--", changed, check=False) if base else ""
+    feedback, note = "", "the model produced no usable test"
+    for _ in range(AUTHOR_ATTEMPTS):
+        made = author(fixed, changed, directory, bug, diff, feedback)
+        if not made:
+            continue
+        relative, content = made
+        target = fixed / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        cls = _class_name(fixed, relative)
+        after = run_selected(fixed, {module: {cls}}, mods, env=env, timeout_seconds=timeout_seconds)
+        if after.ran and not after.failures:
+            _git(fixed, "add", "--", relative)
+            _git(fixed, "commit", "-q", "-m", f"Add regression test for the fix ({Path(relative).stem})")
+            return {"ok": True, "path": relative, "class": cls, "module": module, "after": after}
+        feedback = after.summary if not after.ran else "the test fails on the fixed code: " + ", ".join(sorted(after.failures))[:300]
+        note = f"the written test did not pass on the fixed code ({feedback[:200]})"
+        target.unlink(missing_ok=True)
+    return {"ok": False, "note": note}
+
+
 def verify_fix_gradle(source_workspace: Path, fixed_workspace: Path, patches: list[dict], *,
-                      timeout_seconds: int = DEFAULT_GRADLE_TIMEOUT_SECONDS) -> dict:
-    from .fix_verification import SuiteRun, changed_files, judge
+                      timeout_seconds: int = DEFAULT_GRADLE_TIMEOUT_SECONDS, bug: dict | None = None,
+                      author=None) -> dict:
+    from .fix_verification import SuiteRun, _verdict, changed_files, judge
 
     files = changed_files(patches)
     mods = modules(fixed_workspace)
     selection, covered = select_tests(fixed_workspace, files, mods)
-    if not selection:
-        nothing = SuiteRun("gradle", True, 0, summary="not run: no unit test reaches the changed files")
-        return judge(nothing, nothing, files, [])
-
     env = gradle_environment()
     seed_missing_artifacts(fixed_workspace, seed_roots(source_workspace))
-    after = run_selected(fixed_workspace, selection, mods, env=env, timeout_seconds=timeout_seconds)
+    authored: dict | None = None
+    after = None
+    if not selection:
+        # Nothing tests this code.  First make sure it at least builds, then try to write the test that would prove it.
+        built = compile_check(fixed_workspace, files, mods, env=env, timeout_seconds=timeout_seconds)
+        if built["status"] == "broken":
+            return _verdict("regressed", False, f"The fix does not compile: {built['detail']}",
+                            SuiteRun("gradle", False, None, summary="not run"),
+                            SuiteRun("gradle", True, 1, summary=f"{built.get('errors', 1)} compile error(s)"), files, [])
+        if built["status"] == "unknown":
+            unknown = SuiteRun("gradle", False, None, summary=built["detail"])
+            return _verdict("error", False, f"The fix could not be built to check it: {built['detail']}", unknown, unknown, files, [])
+        authored = _author_regression_test(fixed_workspace, files, mods, bug or {}, env, timeout_seconds, author)
+        if not authored["ok"]:
+            nothing = SuiteRun("gradle", True, 0, summary="not run: no unit test reaches the changed files")
+            verdict = judge(nothing, nothing, files, [])
+            verdict["compiles"] = True
+            verdict["reason"] = f"The fix compiles, but no test exercises the changed code, and {authored['note']}."
+            verdict["error"] = verdict["reason"]
+            return verdict
+        files = files + [authored["path"]]
+        selection = {authored["module"]: {authored["class"]}}
+        covered = [f for f in files if not is_unit_test_path(f)]
+        after = authored["after"]
+    if after is None:
+        after = run_selected(fixed_workspace, selection, mods, env=env, timeout_seconds=timeout_seconds)
 
     # Before: base commit plus the fix's own test files, then back to the fix.
     fix_commit = _git(fixed_workspace, "rev-parse", "HEAD")
@@ -266,6 +377,7 @@ def verify_fix_gradle(source_workspace: Path, fixed_workspace: Path, patches: li
     base = _git(fixed_workspace, "merge-base", "HEAD", "origin/HEAD", check=False) or _git(fixed_workspace, "rev-parse", "HEAD~1", check=False)
     if not base or base == fix_commit:
         return judge(SuiteRun("gradle", False, None, summary="could not tell which commit the fix was made from"), after, files, covered)
+    finish = lambda verdict: _with_authored(verdict, authored)
     test_files = [f for f in files if is_unit_test_path(f) and (fixed_workspace / f).is_file()]
     try:
         _git(fixed_workspace, "checkout", "-q", "--detach", base)
@@ -276,4 +388,15 @@ def verify_fix_gradle(source_workspace: Path, fixed_workspace: Path, patches: li
         _git(fixed_workspace, "checkout", "-q", "-f", branch if branch != "HEAD" else fix_commit, check=False)
     if _git(fixed_workspace, "rev-parse", "HEAD", check=False) != fix_commit:
         return judge(baseline, SuiteRun("gradle", False, None, summary="the fixed clone could not be restored after the baseline run"), files, covered)
-    return judge(baseline, after, files, covered)
+    return finish(judge(baseline, after, files, covered))
+
+
+def _with_authored(verdict: dict, authored: dict | None) -> dict:
+    if authored and authored.get("ok"):
+        verdict["authored_test"] = authored["path"]
+        if verdict["verdict"] == "verified":
+            verdict["reason"] += f" The test ({authored['path']}) was written by Codey and is part of the fix branch."
+        elif verdict["verdict"] in ("no_regression", "unproven"):
+            verdict["reason"] += f" Codey's own test ({authored['path']}) passes before and after, so it does not show the bug."
+        verdict["error"] = None if verdict["ok"] else verdict["reason"]
+    return verdict

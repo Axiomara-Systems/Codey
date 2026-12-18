@@ -12,6 +12,18 @@ FAKE_GRADLEW = """#!/bin/sh
 echo "$@" >> "$(dirname "$0")/gradlew.calls"
 out="$(dirname "$0")/app/build/test-results/testDebugUnitTest"
 mkdir -p "$out"
+case "$*" in *compile*)
+  if grep -rq BROKEN "$(dirname "$0")/app/src/main"; then
+    echo "e: file://$(dirname "$0")/app/src/main/java/com/x/Other.kt:2:5 Unresolved reference: BROKEN" >&2; exit 1
+  fi
+  exit 0;;
+esac
+case "$*" in *OtherFixRegressionTest*)
+  if grep -q "old" "$(dirname "$0")/app/src/main/java/com/x/Other.kt"; then
+    echo '<testsuite><testcase classname="com.x.OtherFixRegressionTest" name="pins"><failure/></testcase></testsuite>' > "$out/TEST-com.x.OtherFixRegressionTest.xml"; exit 1
+  fi
+  echo '<testsuite><testcase classname="com.x.OtherFixRegressionTest" name="pins"/></testsuite>' > "$out/TEST-com.x.OtherFixRegressionTest.xml"; exit 0;;
+esac
 case "$*" in *--tests*) ;; *) echo "no --tests given" >&2; exit 2;; esac
 if grep -q "a - b" "$(dirname "$0")/app/src/main/java/com/x/Calc.kt"; then
   echo '<testsuite><testcase classname="com.x.CalcTest" name="testAdd"><failure message="x"/></testcase></testsuite>' > "$out/TEST-com.x.CalcTest.xml"
@@ -133,13 +145,67 @@ def test_a_fix_that_breaks_another_test_is_regressed(project):
     assert git(fixed, "rev-parse", "--abbrev-ref", "HEAD") == "fix/1"
 
 
-def test_a_change_no_test_reaches_is_unproven_and_gradle_is_never_run(project):
-    source, fixed = project
-    (fixed / "app/src/main/java/com/x/Other.kt").write_text("package com.x\nval unrelated = 1\n")
+OTHER_PATCHES = [{"file_path": "app/src/main/java/com/x/Other.kt"}]
+
+
+def uncovered_change(fixed, body="val unrelated = 1"):
+    (fixed / "app/src/main/java/com/x/Other.kt").write_text(f"package com.x\n{body}\n")
     git(fixed, "add", "."); git(fixed, "commit", "-qm", "other")
-    result = verify_fix(source, fixed, [{"file_path": "app/src/main/java/com/x/Other.kt"}])
+
+
+def test_a_change_no_test_reaches_compiles_but_stays_unproven_when_no_test_can_be_written(project):
+    source, fixed = project
+    uncovered_change(fixed)
+    result = gr.verify_fix_gradle(source, fixed, OTHER_PATCHES, bug={"title": "t"}, author=lambda *a: None)
+    assert result["verdict"] == "unproven" and not result["ok"] and result["compiles"]
+    assert "compiles" in result["reason"] and "no test exercises" in result["reason"]
+
+
+def test_a_fix_that_does_not_compile_is_regressed_before_anything_else(project):
+    source, fixed = project
+    uncovered_change(fixed, "val x = BROKEN")
+    result = gr.verify_fix_gradle(source, fixed, OTHER_PATCHES, bug={}, author=lambda *a: pytest.fail("must not author"))
+    assert result["verdict"] == "regressed" and "does not compile" in result["reason"]
+    assert "Unresolved reference" in result["reason"]
+
+
+def regression_test_author(fixed_dir):
+    def author(workspace, changed, module_dir, bug, diff, feedback=""):
+        return ("app/src/test/java/com/x/OtherFixRegressionTest.kt",
+                "package com.x\n\nclass OtherFixRegressionTest { @org.junit.Test fun pins() {} }\n")
+    return author
+
+
+def test_codey_writes_the_test_that_proves_an_otherwise_untested_fix(project):
+    source, fixed = project
+    (source / "app/src/main/java/com/x/Other.kt").write_text("package com.x\nval unrelated = old\n")
+    git(source, "add", "."); git(source, "commit", "-qm", "old behaviour")
+    git(fixed, "pull", "-q", "origin", "main")
+    uncovered_change(fixed, "val unrelated = new")
+    result = gr.verify_fix_gradle(source, fixed, OTHER_PATCHES, bug={"title": "t"}, author=regression_test_author(fixed))
+    assert result["verdict"] == "verified" and result["ok"], result
+    assert result["authored_test"].endswith("OtherFixRegressionTest.kt")
+    assert "written by Codey" in result["reason"]
+    # the test is committed on the fix branch so it ships with the pull request
+    assert "OtherFixRegressionTest.kt" in git(fixed, "show", "--stat", "--format=", "HEAD")
+    assert git(fixed, "status", "--porcelain") == ""
+
+
+def test_a_written_test_that_does_not_discriminate_proves_nothing(project):
+    source, fixed = project
+    uncovered_change(fixed, "val unrelated = new")   # base never said "old", so the test passes both before and after
+    result = gr.verify_fix_gradle(source, fixed, OTHER_PATCHES, bug={}, author=regression_test_author(fixed))
+    assert result["verdict"] in ("unproven", "no_regression") and not result["ok"]
+    assert "does not show the bug" in result["reason"]
+
+
+def test_a_written_test_that_fails_on_the_fix_is_discarded(project):
+    source, fixed = project
+    uncovered_change(fixed, "val unrelated = old")   # "fixed" code still says old: the test fails on it
+    result = gr.verify_fix_gradle(source, fixed, OTHER_PATCHES, bug={}, author=regression_test_author(fixed))
     assert result["verdict"] == "unproven" and not result["ok"]
-    assert not (fixed / "gradlew.calls").exists()
+    assert "did not pass on the fixed code" in result["reason"]
+    assert not (fixed / "app/src/test/java/com/x/OtherFixRegressionTest.kt").exists()
 
 
 def test_a_new_test_added_by_the_fix_is_present_in_the_baseline(project):
@@ -161,3 +227,11 @@ def test_a_build_that_produces_no_results_is_an_error_not_a_pass(project):
     result = verify_fix(source, fixed, PATCHES)
     assert result["verdict"] == "error" and not result["ok"]
     assert "compile error" in result["reason"]
+
+
+def test_kapt_and_javac_errors_count_as_compile_errors(project, monkeypatch):
+    _, fixed = project
+    (fixed / "gradlew").write_text("#!/bin/sh\necho 'error: ModuleProcessingStep was unable to process X because Y could not be resolved.' >&2\nexit 1\n")
+    (fixed / "gradlew").chmod(0o755)
+    out = gr.compile_check(fixed, ["app/src/main/java/com/x/Calc.kt"], gr.modules(fixed), env=None, timeout_seconds=60)
+    assert out["status"] == "broken" and "could not be resolved" in out["detail"]

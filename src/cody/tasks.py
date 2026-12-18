@@ -897,6 +897,7 @@ class TaskStore:
             result = fix_verification.verify_fix(
                 source_path, fixed_path, patch_payload.get("patches", []),
                 timeout_seconds=max(timeout_seconds, fix_verification.DEFAULT_TIMEOUT_SECONDS),
+                bug={"title": task.title, "description": task.description},
             )
         else:
             result = patches.run_verification(
