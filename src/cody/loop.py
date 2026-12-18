@@ -9,6 +9,7 @@ Jobs (seconds between runs are settings; 0 turns one off):
   verify_pending     a task has been `verifying` for a while with nobody asking: judge the fix (fix_verification)
   stalled_report     a task has been in an active state far too long: record it once, change nothing
   workspace_report   isolated clones of long-finished tasks: count them and their size, delete nothing
+  knowledge_refresh  bring each configured repository's knowledge index (symbols, imports) up to date
 """
 from __future__ import annotations
 
@@ -29,7 +30,8 @@ STALLED_AFTER_SECONDS = 30 * 60
 ACTIVE_STATUSES = {"tracing", "executing", "verifying"}
 FINISHED_STATUSES = {"completed", "failed", "cancelled"}
 OLD_WORKSPACE_DAYS = 7
-DEFAULT_SCHEDULE = {"verify_pending": 60.0, "stalled_report": 600.0, "workspace_report": 3600.0}
+DEFAULT_SCHEDULE = {"verify_pending": 60.0, "stalled_report": 600.0, "workspace_report": 3600.0,
+                    "knowledge_refresh": 900.0}
 
 
 def schedule_from_env(env=os.environ) -> dict[str, float]:
@@ -37,6 +39,7 @@ def schedule_from_env(env=os.environ) -> dict[str, float]:
         "verify_pending": float(env.get("CODEY_LOOP_VERIFY_SECONDS", DEFAULT_SCHEDULE["verify_pending"])),
         "stalled_report": float(env.get("CODEY_LOOP_STALLED_SECONDS", DEFAULT_SCHEDULE["stalled_report"])),
         "workspace_report": float(env.get("CODEY_LOOP_WORKSPACE_SECONDS", DEFAULT_SCHEDULE["workspace_report"])),
+        "knowledge_refresh": float(env.get("CODEY_LOOP_KNOWLEDGE_SECONDS", DEFAULT_SCHEDULE["knowledge_refresh"])),
     }
 
 
@@ -53,7 +56,9 @@ class CodeyLoop:
         schedule: dict[str, float] | None = None,
         poll_seconds: float = 5.0,
         clock: Callable[[], float] = time.time,
+        knowledge=None,
     ):
+        self.knowledge = knowledge  # a cody.knowledge.KnowledgeBase, or None when no repositories are configured
         self.store = store
         self.state_path = Path(state_path)
         self.schedule = {k: v for k, v in (schedule or DEFAULT_SCHEDULE).items() if v > 0}
@@ -65,6 +70,7 @@ class CodeyLoop:
             "verify_pending": self.verify_pending,
             "stalled_report": self.stalled_report,
             "workspace_report": self.workspace_report,
+            "knowledge_refresh": self.knowledge_refresh,
         }
 
     # ---- state -------------------------------------------------------------------------
@@ -210,6 +216,12 @@ class CodeyLoop:
                 total_bytes += size
                 old.append({"task_id": task["task_id"], "workspace": workspace, "bytes": size})
         return {"old_workspaces": len(old), "bytes": total_bytes, "workspaces": old[:20]}  # reports only; deleting is the operator's call
+
+
+    def knowledge_refresh(self) -> dict:
+        if self.knowledge is None:
+            return {"repos": 0}
+        return self.knowledge.refresh_all()
 
 
 def fix_verification_type() -> str:

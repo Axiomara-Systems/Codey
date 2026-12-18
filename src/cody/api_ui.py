@@ -37,8 +37,12 @@ ROUTER = _build_router()
 TASK_STORE = tasks.TaskStore(config.DEFAULT_SETTINGS.task_store_path)
 from . import loop as codey_loop_module  # noqa: E402
 
+from .knowledge.base import KnowledgeBase, repos_from_env  # noqa: E402
+
+KNOWLEDGE = KnowledgeBase(repos_from_env(), Path(config.DEFAULT_SETTINGS.task_store_path).parent / "knowledge")
 CODEY_LOOP = codey_loop_module.CodeyLoop(
     TASK_STORE,
+    knowledge=KNOWLEDGE if KNOWLEDGE.names() else None,
     state_path=Path(config.DEFAULT_SETTINGS.task_store_path).parent / "loop_state.json",
     schedule=codey_loop_module.schedule_from_env(),
 )
@@ -184,6 +188,50 @@ if FastAPI:
     @app.get("/loop/status")
     def loop_status() -> dict:
         return CODEY_LOOP.status()
+
+    def _knowledge_index(repo: str):
+        try:
+            return KNOWLEDGE.index(repo)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"unknown repository: {repo}")
+
+    @app.get("/knowledge")
+    def knowledge_overview() -> dict:
+        return {"repos": KNOWLEDGE.names(), "stats": KNOWLEDGE.stats() if KNOWLEDGE.names() else {}}
+
+    @app.post("/knowledge/{repo}/refresh")
+    def knowledge_refresh(repo: str) -> dict:
+        return _knowledge_index(repo).refresh().to_dict()
+
+    @app.get("/knowledge/{repo}/symbols")
+    def knowledge_symbols(repo: str, name: str = "", path: str = "", line: int = 0) -> dict:
+        index = _knowledge_index(repo)
+        if path and line:
+            return {"symbols": index.symbol_at(path, line)}
+        if path:
+            return {"symbols": index.symbols_for_file(path)}
+        if name:
+            return {"symbols": index.find_symbol(name) or index.search_symbols(name)}
+        raise HTTPException(status_code=400, detail="give name, path, or path and line")
+
+    @app.get("/knowledge/{repo}/context")
+    def knowledge_context(repo: str, paths: str) -> dict:
+        return _knowledge_index(repo).context_for([p for p in paths.split(",") if p])
+
+    class NoteRequest(BaseModel):
+        topic: str
+        body: str
+        path: str = ""
+        symbol: str = ""
+        source: str = ""
+
+    @app.post("/knowledge/{repo}/notes")
+    def knowledge_add_note(repo: str, note: NoteRequest) -> dict:
+        try:
+            return {"id": _knowledge_index(repo).add_note(note.topic, note.body, path=note.path,
+                                                           symbol=note.symbol, source=note.source)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
     class ChatRequest(BaseModel):

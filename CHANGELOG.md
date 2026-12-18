@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-17 (knowledge index)
+- New `cody.knowledge`: Codey's own repository index, self-contained (SQLite + tree-sitter, no dependency on any other program). One database per repo under `data/knowledge/`: files, symbols (Python, Kotlin, C/C++), import edges with resolution status, and durable notes that survive refreshes. Incremental refresh with stale detection, 1 MB per-file cap, fail-quiet parsing (a missing grammar or a syntax error never breaks a refresh; Kotlin gets a line-scan fallback where the grammar loses declarations). Queries: find/search symbols, symbol at a line (innermost first), imports and importers, blast radius, per-file context.
+- Loop job `knowledge_refresh` (`CODEY_LOOP_KNOWLEDGE_SECONDS`, default 900) refreshes every repo in `CODEY_KNOWLEDGE_REPOS="name=/path,..."`.
+- API: `GET /knowledge`, `POST /knowledge/{repo}/refresh`, `GET /knowledge/{repo}/symbols|context`, `POST /knowledge/{repo}/notes`.
+- Needs `tree-sitter-kotlin` and `tree-sitter-cpp` in the venv.
+
 ## 2026-12-17
 
 - Fix verification now judges the fix instead of trusting one command: `command_type: "fix"` runs the project's tests in the untouched source workspace and in the fixed clone and compares them test by test (`src/cody/fix_verification.py`). Verdicts: `verified` (a test that failed before passes now, nothing new fails), `no_regression`, `unproven`, `regressed`, `error`. Only `verified` completes the task; the others leave it `verification_failed` with the verdict as the reason. Only pytest projects can be run; Gradle and npm projects get an `error` verdict that says so. Explicit commands still work as before.
