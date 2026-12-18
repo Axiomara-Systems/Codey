@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-18 (patch agent)
+- New `cody.agent`: bug fixes are written by a tool-using agent loop with a short prompt (the report, plus tools to search the knowledge index, read and edit files, and compile-check) instead of a prompt full of pasted code. `done` is refused until the latest edit compiles. Transcripts are saved in `agent-runs/`. `CODEY_PATCH_AGENT=0` restores the old one-shot generator. See `docs/PATCH_AGENT.md`.
+- Gradle verification now compile-checks a fix when no existing test reaches it (a non-compiling fix is `regressed`), then has Codey write a regression test for the bug. Each side runs `CODEY_VERIFY_RUNS` (default 2) times and flaky tests are reported as `flaky_tests` and excluded from the verdict.
+- Knowledge index schema v2 adds a `supertypes` table (`supertypes_of`, `implementers`); old indexes rebuild once. The index connection is now thread-safe.
+- One-shot generator: files named in the report are tried first, bad paths are repaired, and names the patch uses that exist nowhere in the workspace are rejected.
+
 ## 2026-12-18 (gradle verification)
 - New `cody.gradle_runner`: fix verification for Gradle projects (Alfred), with the same verdicts as the pytest method. Runs only the unit tests that reach the changed code (changed test files, tests named `<Name>Test`, or tests that mention a name the changed file declares; device tests are never run). "Before" is the fixed clone itself at the base commit plus the fix's own test files, then restored to the fix, which reuses Gradle's incremental build. Results come from the JUnit XML, never console text. Git-ignored `files("...aar")` prerequisites are copied in from a seed root (`CODEY_SEED_ROOTS`, else the source clone's local origin).
 - Environment: `CODEY_ANDROID_SDK` (or ANDROID_HOME), `CODEY_JAVA_HOME` (else a JDK 21 under /usr/lib/jvm), Gradle cache in the user's home.
