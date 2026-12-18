@@ -136,6 +136,38 @@ class OllamaClient:
             )
 
 
+def _chat_messages(self, messages: list, model: str) -> ProviderOutcome:
+    """Multi-turn chat (Ollama /api/chat): the conversation so far in, the next reply out."""
+    if not self.endpoint:
+        return ProviderOutcome(ok=False, status="unavailable", error="provider_not_configured",
+                               detail="No provider endpoint configured.")
+    payload = json.dumps({"model": model, "messages": messages, "stream": False,
+                          "options": {"temperature": 0.2}}).encode()
+    req = request.Request(self.endpoint.rstrip("/") + "/api/chat", data=payload,
+                          headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with request.urlopen(req, timeout=self.timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = (data.get("message") or {}).get("content")
+        if not isinstance(content, str) or not content.strip():
+            return ProviderOutcome(ok=False, status="execution_failed", error="invalid_provider_response",
+                                   detail="Provider reply had no message content.")
+        return ProviderOutcome(ok=True, status="success", response=content)
+    except error.HTTPError as exc:
+        return ProviderOutcome(ok=False, status="execution_failed", error="provider_http_error",
+                               detail=f"Provider returned HTTP {exc.code}.")
+    except (TimeoutError, OSError) as exc:
+        timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+        return ProviderOutcome(ok=False, status="timeout" if timed_out else "unavailable",
+                               error="provider_timeout" if timed_out else "provider_unreachable", detail=str(exc))
+    except json.JSONDecodeError:
+        return ProviderOutcome(ok=False, status="execution_failed", error="invalid_provider_response",
+                               detail="Provider returned invalid JSON.")
+
+
+OllamaClient.chat_messages = _chat_messages
+
+
 @dataclass
 class LLMRouter:
     intent_client: OllamaClient

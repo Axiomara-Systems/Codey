@@ -1,6 +1,7 @@
 """Durable task, event, and artifact storage for supervised Codey work."""
 
 from dataclasses import asdict, dataclass, field
+import os
 import json
 import logging
 from pathlib import Path
@@ -393,7 +394,11 @@ class TaskStore:
                 return []
             
             # Generate patches using LLM
-            generator = PatchGeneratorLLM(workspace_path=workspace_path)
+            if os.environ.get("CODEY_PATCH_AGENT", "1") != "0":
+                from .agent import PatchAgent
+                generator = PatchAgent(workspace_path=workspace_path)
+            else:
+                generator = PatchGeneratorLLM(workspace_path=workspace_path)
             patches = generator.generate_patches_for_bug(
                 bug_title=title,
                 bug_description=description,
