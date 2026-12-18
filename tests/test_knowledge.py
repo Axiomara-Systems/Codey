@@ -250,3 +250,14 @@ def test_knowledge_endpoints(repo, tmp_path, monkeypatch):
     assert client.post("/knowledge/r/notes", json={"topic": "", "body": "b"}).status_code == 400
     assert client.get("/knowledge/nope/symbols", params={"name": "x"}).status_code == 404
     assert client.get("/knowledge").json()["repos"] == ["r"]
+
+
+def test_index_can_be_used_from_another_thread(tmp_path):
+    import threading
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n")
+    idx = RepoIndex(tmp_path, tmp_path / "k.db")
+    idx.refresh()
+    out = {}
+    t = threading.Thread(target=lambda: out.update(stats=idx.stats()))
+    t.start(); t.join()
+    assert out["stats"]

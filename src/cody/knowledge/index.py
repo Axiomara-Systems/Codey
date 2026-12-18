@@ -15,6 +15,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,63 @@ CREATE INDEX IF NOT EXISTS idx_notes_path ON notes(path);
 """
 
 
+class _Locked:
+    """One connection shared by the API threads and the loop thread; calls are serialised."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self._lock = threading.RLock()
+
+    def execute(self, *a, **k):
+        with self._lock:
+            return self._materialise(self._conn.execute(*a, **k))
+
+    @staticmethod
+    def _materialise(cur):
+        rows = cur.fetchall() if cur.description else []
+        return _Rows(rows, cur.rowcount, cur.lastrowid)
+
+    def executemany(self, *a, **k):
+        with self._lock:
+            self._conn.executemany(*a, **k)
+
+    def executescript(self, *a, **k):
+        with self._lock:
+            self._conn.executescript(*a, **k)
+
+    def commit(self):
+        with self._lock:
+            self._conn.commit()
+
+    def close(self):
+        with self._lock:
+            self._conn.close()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    @property
+    def row_factory(self):
+        return self._conn.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value):
+        self._conn.row_factory = value
+
+
+class _Rows(list):
+    def __init__(self, rows, rowcount, lastrowid):
+        super().__init__(rows)
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self[0] if self else None
+
+    def fetchall(self):
+        return list(self)
+
+
 @dataclass
 class RefreshResult:
     added: int = 0
@@ -77,10 +135,10 @@ class RepoIndex:
         self.db_path = Path(db_path)
         self.read_only = read_only
         if read_only:
-            self._db = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+            self._db = _Locked(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, check_same_thread=False))
         else:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._db = sqlite3.connect(self.db_path)
+            self._db = _Locked(sqlite3.connect(self.db_path, check_same_thread=False))
             self._db.executescript(_SCHEMA)
             self._db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
                              (str(SCHEMA_VERSION),))
