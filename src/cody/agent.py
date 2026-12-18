@@ -19,6 +19,7 @@ from typing import Callable, Optional
 
 from .config import DEFAULT_SETTINGS
 from .llm import OllamaClient
+from .project_docs import project_context
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,9 @@ These are your tools. Reply with exactly one tool call per turn and nothing afte
 <tool name="done">one line saying what you changed</tool>   submit; allowed once check has passed
 <tool name="give_up">why this cannot be fixed safely</tool>
 
-This turn is a bug fix attempt. Here is the report:
+"""
+
+TURN = """This turn is a bug fix attempt. Here is the report:
 """
 
 TOOL = re.compile(r"<tool\s+([^>]*?)(?:/>|>(.*?)</tool>)", re.DOTALL)
@@ -316,10 +319,17 @@ class PatchAgent:
                 total -= len(message["content"]) - 10
                 message["content"] = "[omitted]"
 
+    def _prompt(self, title: str, description: str) -> str:
+        context = project_context(self.workspace)
+        head = SYSTEM_PROMPT.rstrip("\n") + "\n\n"
+        if context:
+            head += context + "\n\n"
+        return f"{head}{TURN}\nTitle: {title}\n\n{description}"
+
     def run(self, title: str, description: str) -> list[dict]:
         messages = [
             {"role": "system", "content": "You are Codey."},
-            {"role": "user", "content": f"{SYSTEM_PROMPT}\nTitle: {title}\n\n{description}"},
+            {"role": "user", "content": self._prompt(title, description)},
         ]
         started = time.time()
         transcript: list[dict] = []

@@ -9,6 +9,12 @@ How Codey turns a bug report into a verified fix. Code: `src/cody/agent.py`, `sr
 the tool list, then "This turn is a bug fix attempt. Here is the report:" with the report title and description.
 No code is pasted in; the model finds what it needs with tools.
 
+Between the tool list and the report the harness adds the repository's own rules (`cody/project_docs.py`): the full
+text of `AGENTS.md` (or `CLAUDE.md`), up to 14,000 characters, and one line per top-level or `docs/` Markdown file with
+its title. Files that `AGENTS_READ_ME_FIRST.md` or `AGENTS.md` names are marked "required reading", so the agent can
+open the development plan, conventions and change log with `read_file`. A project with none of these files gets
+nothing extra.
+
 Tools (text protocol, `<tool name="...">`): `search`, `find_symbol`, `implementers`, `outline`, `read_file`, `edit`,
 `create_file`, `check`, `done`, `give_up`.
 
