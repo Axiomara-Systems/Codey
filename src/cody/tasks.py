@@ -1,6 +1,7 @@
 """Durable task, event, and artifact storage for supervised Codey work."""
 
 from dataclasses import asdict, dataclass, field
+import os
 import json
 import logging
 from pathlib import Path
@@ -8,7 +9,8 @@ import re
 import time
 import uuid
 
-from . import patches, planning, triage, workspaces
+from . import fix_verification, patches, planning, triage, workspaces
+from . import delivery
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ SUPPORTED_TASK_TYPES = {
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 EXECUTION_STATUSES = {"tracing", "tracing_complete", "executing", "verifying", "execution_failed", "verification_failed"}
 PAUSABLE_STATUSES = {"queued", "triaged", "tracing", "tracing_complete", "planned", "plan_approved", "executing", "verifying"}
+FIX_VERIFICATION = "fix"  # command_type that asks Codey to judge the fix itself
 REPO_REF_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -391,7 +394,11 @@ class TaskStore:
                 return []
             
             # Generate patches using LLM
-            generator = PatchGeneratorLLM(workspace_path=workspace_path)
+            if os.environ.get("CODEY_PATCH_AGENT", "1") != "0":
+                from .agent import PatchAgent
+                generator = PatchAgent(workspace_path=workspace_path)
+            else:
+                generator = PatchGeneratorLLM(workspace_path=workspace_path)
             patches = generator.generate_patches_for_bug(
                 bug_title=title,
                 bug_description=description,
@@ -878,23 +885,34 @@ class TaskStore:
 
         now = _now_ms()
         workspace_ref = task.workspace_ref
+        patch_payload: dict = {}
         try:
             patch_artifact = self.get_artifact(task_id, "patch_execution")
-            isolated_workspace = patch_artifact.get("payload", {}).get("isolated_workspace")
+            patch_payload = patch_artifact.get("payload", {})
+            isolated_workspace = patch_payload.get("isolated_workspace")
             if isolated_workspace:
                 workspace_ref = isolated_workspace
         except KeyError:
             pass
 
-        # Run verification
-        result = patches.run_verification(
-            workspace_ref=workspace_ref,
-            command_type=command_type,
-            command=command,
-            cwd=cwd,
-            timeout_seconds=timeout_seconds,
-            allowed_roots=[workspace_ref],
-        )
+        if command_type == FIX_VERIFICATION:
+            # The command is ignored: Codey chooses how to judge a fix, by comparing the project's tests before and after.
+            source_path, _ = workspaces.resolve_workspace_ref(task.workspace_ref, allowed_roots=[task.workspace_ref])
+            fixed_path, _ = workspaces.resolve_workspace_ref(workspace_ref, allowed_roots=[workspace_ref])
+            result = fix_verification.verify_fix(
+                source_path, fixed_path, patch_payload.get("patches", []),
+                timeout_seconds=max(timeout_seconds, fix_verification.DEFAULT_TIMEOUT_SECONDS),
+                bug={"title": task.title, "description": task.description},
+            )
+        else:
+            result = patches.run_verification(
+                workspace_ref=workspace_ref,
+                command_type=command_type,
+                command=command,
+                cwd=cwd,
+                timeout_seconds=timeout_seconds,
+                allowed_roots=[workspace_ref],
+            )
 
         # Record verification artifact
         verification_artifact = self._write_artifact(
@@ -916,7 +934,7 @@ class TaskStore:
                 **{
                     **asdict(task),
                     "status": "completed",
-                    "status_reason": f"Verification ({command_type}) passed.",
+                    "status_reason": result.get("reason") or f"Verification ({command_type}) passed.",
                     "updated_at": _now_ms(),
                 }
             )
@@ -933,12 +951,17 @@ class TaskStore:
                 },
                 created_at=updated.updated_at,
             )
+            if command_type == FIX_VERIFICATION:
+                self._deliver_verified_fix(updated, source_path, fixed_path, result)
         else:
             updated = CodeyTask(
                 **{
                     **asdict(task),
                     "status": "verification_failed",
-                    "status_reason": f"Verification ({command_type}) failed.",
+                    "status_reason": (
+                        f"Fix not verified ({result['verdict']}): {result['reason']}"
+                        if result.get("verdict") else f"Verification ({command_type}) failed."
+                    ),
                     "updated_at": _now_ms(),
                 }
             )
@@ -952,11 +975,40 @@ class TaskStore:
                     "command_type": command_type,
                     "exit_code": result["exit_code"],
                     "error": result.get("error", "non-zero-exit"),
+                    "verdict": result.get("verdict"),
                 },
                 created_at=updated.updated_at,
             )
 
         return verification_artifact
+
+    def _deliver_verified_fix(self, task: CodeyTask, source_path, fixed_path, result: dict) -> dict:
+        """Final step of a verified fix: offer it to the project as a branch in its canonical repository.
+
+        Never changes the task's status (the fix is verified either way); the outcome is an artifact, an event, and
+        a note in the status reason, so whoever reads the task can see whether the fix is waiting in the project.
+        """
+        outcome = delivery.deliver(
+            fixed_path, source_path, task_id=task.task_id, title=task.title, result=result,
+            bundle_dir=self._artifacts_dir(task.task_id),
+        )
+        self._write_artifact(task.task_id, "delivery", {"artifact_type": "delivery", **outcome})
+        if outcome["ok"]:
+            note = f"Delivered as branch {outcome['branch']} in {outcome['remote']}."
+            if outcome.get("pr_url"):
+                note += f" Pull request: {outcome['pr_url']}."
+            elif outcome.get("pr_error"):
+                note += f" No pull request yet: {outcome['pr_error']}."
+            event = "FIX_DELIVERED"
+        else:
+            where = f" Saved as bundle {outcome['bundle']}." if outcome["bundle"] else ""
+            note = f"Verified, but not delivered: {outcome['error']}.{where}"
+            event = "FIX_DELIVERY_FAILED"
+        current = self._read_task(task.task_id)
+        self._write_task(CodeyTask(**{**asdict(current), "status_reason": f"{current.status_reason} {note}".strip(),
+                                      "updated_at": _now_ms()}))
+        self._append_event(task.task_id, event, note, {k: outcome.get(k, "") for k in ("branch", "remote", "commit", "bundle", "error", "pr_url", "pr_error")})
+        return outcome
 
     def list_artifacts(self, task_id: str) -> list[dict]:
         self._ensure_task_exists(task_id)
