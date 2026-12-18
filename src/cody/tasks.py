@@ -989,6 +989,10 @@ class TaskStore:
         self._write_artifact(task.task_id, "delivery", {"artifact_type": "delivery", **outcome})
         if outcome["ok"]:
             note = f"Delivered as branch {outcome['branch']} in {outcome['remote']}."
+            if outcome.get("pr_url"):
+                note += f" Pull request: {outcome['pr_url']}."
+            elif outcome.get("pr_error"):
+                note += f" No pull request yet: {outcome['pr_error']}."
             event = "FIX_DELIVERED"
         else:
             where = f" Saved as bundle {outcome['bundle']}." if outcome["bundle"] else ""
@@ -997,7 +1001,7 @@ class TaskStore:
         current = self._read_task(task.task_id)
         self._write_task(CodeyTask(**{**asdict(current), "status_reason": f"{current.status_reason} {note}".strip(),
                                       "updated_at": _now_ms()}))
-        self._append_event(task.task_id, event, note, {k: outcome[k] for k in ("branch", "remote", "commit", "bundle", "error")})
+        self._append_event(task.task_id, event, note, {k: outcome.get(k, "") for k in ("branch", "remote", "commit", "bundle", "error", "pr_url", "pr_error")})
         return outcome
 
     def list_artifacts(self, task_id: str) -> list[dict]:

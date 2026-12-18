@@ -103,3 +103,64 @@ def test_task_store_reports_failed_delivery_without_unverifying(tmp_path):
     after = store._read_task(task_id)
     assert after.status == "completed" and "not delivered" in after.status_reason
     assert any(e["event_type"] == "FIX_DELIVERY_FAILED" for e in store.list_events(task_id))
+
+
+def test_github_slug_and_https_conversion():
+    assert delivery.github_slug("git@github.com:ortluk-hub/Alfred.git") == "ortluk-hub/Alfred"
+    assert delivery.github_slug("https://github.com/ortluk-hub/Codey.git") == "ortluk-hub/Codey"
+    assert delivery.github_slug("https://user@github.com/o/r") == "o/r"
+    assert delivery.github_slug("/home/x/repo") == ""
+    assert delivery.to_https("git@github.com:o/r.git") == "https://github.com/o/r.git"
+    assert delivery.to_https("/home/x/repo") == "/home/x/repo"
+
+
+def test_configured_remote_prefers_env_mapping(tmp_path, monkeypatch):
+    canonical, reference, isolated = make_chain(tmp_path)
+    assert delivery.configured_remote(reference) == str(canonical)
+    monkeypatch.setenv("CODEY_DELIVERY_REMOTES", '{"REFERENCE": "git@github.com:o/Ref.git"}')
+    assert delivery.configured_remote(reference) == "git@github.com:o/Ref.git"
+    monkeypatch.setenv("CODEY_DELIVERY_REMOTES", "not json")
+    assert delivery.configured_remote(reference) == str(canonical)
+
+
+def test_token_reaches_git_and_gh_without_appearing_in_argv(tmp_path, monkeypatch):
+    tok = tmp_path / "tok"
+    tok.write_text("s3cret-token\n")
+    monkeypatch.setenv("CODEY_GITHUB_TOKEN_FILE", str(tok))
+    creds = delivery._Credentials()
+    assert creds.available
+    env = creds.git_env()
+    helper = env["GIT_ASKPASS"]
+    user = subprocess.run([helper, "Username for 'https://github.com':"], capture_output=True, text=True).stdout.strip()
+    pw = subprocess.run([helper, "Password for 'https://x@github.com':"], capture_output=True, text=True).stdout.strip()
+    assert (user, pw) == ("x-access-token", "s3cret-token")
+    assert "s3cret-token" not in open(helper).read()
+    assert creds.gh_env()["GH_TOKEN"] == "s3cret-token"
+    creds.cleanup()
+    assert not Path(helper).exists()
+
+
+def test_no_token_means_no_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEY_GITHUB_TOKEN_FILE", str(tmp_path / "missing"))
+    creds = delivery._Credentials()
+    assert not creds.available and creds.git_env() is None
+    out = delivery.open_pull_request(tmp_path, "o/r", "codey/fix-1", "main", "t1", "T", {}, creds)
+    assert "no GitHub token" in out["pr_error"]
+
+
+def test_pull_request_is_opened_with_gh_and_evidence(tmp_path, monkeypatch):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    log = tmp_path / "gh.log"
+    (stub / "gh").write_text(f'#!/bin/sh\necho "$@" > {log}\necho "GH_TOKEN=$GH_TOKEN" >> {log}\necho https://github.com/o/r/pull/7\n')
+    (stub / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub}:/usr/bin:/bin")
+    tok = tmp_path / "tok"
+    tok.write_text("tkn")
+    monkeypatch.setenv("CODEY_GITHUB_TOKEN_FILE", str(tok))
+    out = delivery.open_pull_request(tmp_path, "o/r", "codey/fix-abc", "main", "abc123", "Crash on start", RESULT, delivery._Credentials())
+    assert out == {"pr_url": "https://github.com/o/r/pull/7"}
+    called = log.read_text()
+    assert "pr create --repo o/r --head codey/fix-abc --base main" in called and "GH_TOKEN=tkn" in called
+    assert "Verification:** verified" in called or "verified - 1 test fixed" in called
+    assert delivery.open_pull_request(tmp_path, "o/r", "b", "", "t", "T", RESULT, delivery._Credentials())["pr_error"]
