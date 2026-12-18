@@ -12,6 +12,8 @@ Verdicts:
   regressed     the fix made a passing test fail
   error         the tests could not be run (collection error, timeout, crash) in the fixed clone
 Only `verified` counts as a pass.
+
+Gradle projects use the same judgement through gradle_runner (selected unit tests, before = base commit + the fix's tests).
 """
 from __future__ import annotations
 
@@ -50,7 +52,7 @@ class SuiteRun:
 
 
 def detect_runner(workspace: Path) -> str:
-    """Which test tool the project uses. Only pytest is run today; others are named so the verdict can say why."""
+    """Which test tool the project uses. pytest and gradle are run; others are named so the verdict can say why."""
     if (workspace / "gradlew").exists() or (workspace / "build.gradle").exists() or (workspace / "build.gradle.kts").exists():
         return "gradle"
     if (workspace / "package.json").exists():
@@ -159,6 +161,13 @@ def _verdict(verdict, ok, reason, baseline, after, files, covered, new_failures=
 
 def verify_fix(source_workspace: Path, fixed_workspace: Path, patches: list[dict], *, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS) -> dict:
     runner = detect_runner(fixed_workspace)
+    if runner == "gradle":
+        from . import gradle_runner
+
+        return gradle_runner.verify_fix_gradle(
+            source_workspace, fixed_workspace, patches,
+            timeout_seconds=max(timeout_seconds, gradle_runner.DEFAULT_GRADLE_TIMEOUT_SECONDS),
+        )
     files = changed_files(patches)
     baseline = run_suite(source_workspace, runner, timeout_seconds=timeout_seconds)
     after = run_suite(fixed_workspace, runner, timeout_seconds=timeout_seconds)

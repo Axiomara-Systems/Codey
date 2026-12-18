@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-18 (gradle verification)
+- New `cody.gradle_runner`: fix verification for Gradle projects (Alfred), with the same verdicts as the pytest method. Runs only the unit tests that reach the changed code (changed test files, tests named `<Name>Test`, or tests that mention a name the changed file declares; device tests are never run). "Before" is the fixed clone itself at the base commit plus the fix's own test files, then restored to the fix, which reuses Gradle's incremental build. Results come from the JUnit XML, never console text. Git-ignored `files("...aar")` prerequisites are copied in from a seed root (`CODEY_SEED_ROOTS`, else the source clone's local origin).
+- Environment: `CODEY_ANDROID_SDK` (or ANDROID_HOME), `CODEY_JAVA_HOME` (else a JDK 21 under /usr/lib/jvm), Gradle cache in the user's home.
+- Checked on real Alfred: a comment-only change returned `no_regression` in 53 s (4 tests before and after, clone restored).
+
 ## 2026-12-17 (delivery)
 - New `cody.delivery`: the last step of a verified fix. After a `fix` verification returns `verified`, the fix branch is pushed to the project's canonical GitHub repository as a new branch `codey/fix-<task>-<slug>`, with the verification evidence (verdict, fixed tests, changed files) in the commit message, and a pull request is opened with `gh`. Never pushes to an existing project branch, never merges.
 - Codey uses his own GitHub token from `CODEY_GITHUB_TOKEN_FILE` (default `~/.config/codey/github-token`), passed to git via an askpass helper and to gh via the environment, never on a command line. `CODEY_DELIVERY_REMOTES` (JSON, by reference-clone name) names the canonical remotes; otherwise the clone's `origin` is used.
