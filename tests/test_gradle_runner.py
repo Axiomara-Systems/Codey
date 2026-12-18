@@ -216,7 +216,7 @@ def test_a_new_test_added_by_the_fix_is_present_in_the_baseline(project):
     patches = PATCHES + [{"file_path": "app/src/test/java/com/x/NewTest.kt"}]
     gr.verify_fix_gradle(source, fixed, patches)
     calls = (fixed / "gradlew.calls").read_text().splitlines()
-    assert len(calls) == 2 and all("com.x.NewTest" in c and "com.x.CalcTest" in c for c in calls)
+    assert len(calls) == 2 * gr.VERIFY_RUNS and all("com.x.NewTest" in c and "com.x.CalcTest" in c for c in calls)
 
 
 def test_a_build_that_produces_no_results_is_an_error_not_a_pass(project):
@@ -235,3 +235,36 @@ def test_kapt_and_javac_errors_count_as_compile_errors(project, monkeypatch):
     (fixed / "gradlew").chmod(0o755)
     out = gr.compile_check(fixed, ["app/src/main/java/com/x/Calc.kt"], gr.modules(fixed), env=None, timeout_seconds=60)
     assert out["status"] == "broken" and "could not be resolved" in out["detail"]
+
+
+def scripted_runs(monkeypatch, runs):
+    from cody.fix_verification import SuiteRun
+    queue = [SuiteRun("gradle", True, 1 if failing else 0, set(failing), "n tests") for failing in runs]
+    monkeypatch.setattr(gr, "run_selected", lambda *a, **k: queue.pop(0))
+    monkeypatch.setattr(gr, "VERIFY_RUNS", 2)
+
+
+def test_a_test_that_fails_in_only_some_runs_is_flaky_and_never_counts_as_fixed(project, monkeypatch):
+    source, fixed = project
+    commit_fix(fixed, "a + b")
+    # after-runs first (the fix), then baseline runs: A always failed before; B failed once before
+    scripted_runs(monkeypatch, [[], [], ["A", "B"], ["A"]])
+    result = gr.verify_fix_gradle(source, fixed, PATCHES)
+    assert result["verdict"] == "verified" and result["fixed_tests"] == ["A"]
+    assert result["flaky_tests"] == ["B"] and "flaky" in result["reason"]
+
+
+def test_a_difference_that_is_only_flakiness_proves_nothing(project, monkeypatch):
+    source, fixed = project
+    commit_fix(fixed, "a + b")
+    scripted_runs(monkeypatch, [[], [], ["B"], []])           # B failed in one baseline run only
+    result = gr.verify_fix_gradle(source, fixed, PATCHES)
+    assert result["verdict"] == "no_regression" and not result["ok"] and result["fixed_tests"] == []
+
+
+def test_a_test_that_fails_after_the_fix_in_only_some_runs_is_not_a_regression(project, monkeypatch):
+    source, fixed = project
+    commit_fix(fixed, "a + b")
+    scripted_runs(monkeypatch, [["C"], [], [], []])
+    result = gr.verify_fix_gradle(source, fixed, PATCHES)
+    assert result["new_failures"] == [] and result["flaky_tests"] == ["C"]

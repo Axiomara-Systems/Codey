@@ -245,6 +245,41 @@ def _git(workspace: Path, *args: str, check: bool = True) -> str:
     return done.stdout.strip()
 
 
+VERIFY_RUNS = int(os.environ.get("CODEY_VERIFY_RUNS", "2") or 2)   # each side is run this many times to expose flaky tests
+
+
+def run_repeated(workspace: Path, selection, mods, *, env, timeout_seconds, runs: int = VERIFY_RUNS, first=None) -> list:
+    """The selected tests run several times; stops early when a run cannot even start."""
+    done = [first] if first is not None else []
+    while len(done) < max(1, runs):
+        done.append(run_selected(workspace, selection, mods, env=env, timeout_seconds=timeout_seconds))
+        if not done[-1].ran:
+            break
+    return done
+
+
+def combine(runs: list):
+    """One SuiteRun from repeated runs.  A test counts as failing only if it failed in every run; tests that failed in
+    some runs but not all are flaky.  Returns (suite, flaky tests of this side)."""
+    from .fix_verification import SuiteRun
+
+    broken = next((r for r in runs if not r.ran), None)
+    if broken is not None:
+        return broken, set()
+    union = set().union(*(r.failures for r in runs))
+    always = set.intersection(*(set(r.failures) for r in runs))
+    suite = SuiteRun("gradle", True, max((r.exit_code or 0) for r in runs), always,
+                     runs[0].summary + (f" (x{len(runs)} runs)" if len(runs) > 1 else ""), sum(r.seconds for r in runs))
+    return suite, union - always
+
+
+def _drop_flaky(baseline, after, flaky: set):
+    if flaky:
+        baseline.failures = set(baseline.failures) - flaky
+        after.failures = set(after.failures) - flaky
+    return baseline, after
+
+
 COMPILE_ERROR = re.compile(r"^(?:e: |error: )(.+)$", re.MULTILINE)   # kotlinc "e: ..." and kapt/javac "error: ..."
 AUTHOR_ATTEMPTS = 2
 
@@ -368,8 +403,8 @@ def verify_fix_gradle(source_workspace: Path, fixed_workspace: Path, patches: li
         selection = {authored["module"]: {authored["class"]}}
         covered = [f for f in files if not is_unit_test_path(f)]
         after = authored["after"]
-    if after is None:
-        after = run_selected(fixed_workspace, selection, mods, env=env, timeout_seconds=timeout_seconds)
+    after_runs = run_repeated(fixed_workspace, selection, mods, env=env, timeout_seconds=timeout_seconds, first=after)
+    after, after_flaky = combine(after_runs)
 
     # Before: base commit plus the fix's own test files, then back to the fix.
     fix_commit = _git(fixed_workspace, "rev-parse", "HEAD")
@@ -383,12 +418,20 @@ def verify_fix_gradle(source_workspace: Path, fixed_workspace: Path, patches: li
         _git(fixed_workspace, "checkout", "-q", "--detach", base)
         if test_files:
             _git(fixed_workspace, "checkout", fix_commit, "--", *test_files)
-        baseline = run_selected(fixed_workspace, selection, mods, env=env, timeout_seconds=timeout_seconds)
+        baseline_runs = run_repeated(fixed_workspace, selection, mods, env=env, timeout_seconds=timeout_seconds)
     finally:
         _git(fixed_workspace, "checkout", "-q", "-f", branch if branch != "HEAD" else fix_commit, check=False)
+    baseline, baseline_flaky = combine(baseline_runs)
+    flaky = baseline_flaky | after_flaky
     if _git(fixed_workspace, "rev-parse", "HEAD", check=False) != fix_commit:
         return judge(baseline, SuiteRun("gradle", False, None, summary="the fixed clone could not be restored after the baseline run"), files, covered)
-    return finish(judge(baseline, after, files, covered))
+    baseline, after = _drop_flaky(baseline, after, flaky)
+    verdict = finish(judge(baseline, after, files, covered))
+    if flaky:
+        verdict["flaky_tests"] = sorted(flaky)
+        verdict["reason"] += f" {len(flaky)} test(s) passed in some runs and failed in others and were ignored as flaky."
+        verdict["error"] = None if verdict["ok"] else verdict["reason"]
+    return verdict
 
 
 def _with_authored(verdict: dict, authored: dict | None) -> dict:
