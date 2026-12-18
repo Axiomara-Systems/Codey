@@ -23,7 +23,7 @@ from typing import Iterable, Optional
 
 from . import languages
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_FILE_BYTES = 1_000_000
 
 EXCLUDED_DIRS = frozenset({
@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS imports (
     resolved_path TEXT, status TEXT NOT NULL DEFAULT 'unresolved');
 CREATE INDEX IF NOT EXISTS idx_imports_path ON imports(path);
 CREATE INDEX IF NOT EXISTS idx_imports_resolved ON imports(resolved_path);
+CREATE TABLE IF NOT EXISTS supertypes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, name TEXT NOT NULL, supertype TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_supertypes_super ON supertypes(supertype);
+CREATE INDEX IF NOT EXISTS idx_supertypes_path ON supertypes(path);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, body TEXT NOT NULL,
     path TEXT NOT NULL DEFAULT '', symbol TEXT NOT NULL DEFAULT '',
@@ -140,6 +144,10 @@ class RepoIndex:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             self._db = _Locked(sqlite3.connect(self.db_path, check_same_thread=False))
             self._db.executescript(_SCHEMA)
+            stored = self._db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            if stored is not None and int(stored[0]) < SCHEMA_VERSION:
+                # an older index lacks what this version extracts: make every file look changed once
+                self._db.execute("UPDATE files SET sha1='', mtime_ns=-1")
             self._db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
                              (str(SCHEMA_VERSION),))
             self._db.commit()
@@ -213,7 +221,7 @@ class RepoIndex:
         return result
 
     def _drop_file(self, path: str) -> None:
-        for table in ("symbols", "imports", "files"):
+        for table in ("symbols", "imports", "supertypes", "files"):
             self._db.execute(f"DELETE FROM {table} WHERE path=?", (path,))
 
     def _index_file(self, path: str, st: os.stat_result, row) -> str:
@@ -249,6 +257,7 @@ class RepoIndex:
             return "error"
         self._db.execute("DELETE FROM symbols WHERE path=?", (path,))
         self._db.execute("DELETE FROM imports WHERE path=?", (path,))
+        self._db.execute("DELETE FROM supertypes WHERE path=?", (path,))
         if extraction is None:
             record("skipped", f"no {spec.name} grammar installed", sha1)
             return "skipped"
@@ -259,6 +268,12 @@ class RepoIndex:
         self._db.executemany(
             "INSERT INTO imports(path,target,line,quoted) VALUES(?,?,?,?)",
             [(path, i.target, i.line, int(i.quoted)) for i in extraction.imports])
+        try:
+            pairs = languages.supertypes(spec.name, source.decode("utf-8", errors="replace"), extraction.symbols)
+        except Exception:  # the relation is a bonus; never fail a file for it
+            pairs = []
+        self._db.executemany("INSERT INTO supertypes(path,name,supertype) VALUES(?,?,?)",
+                             [(path, child, parent) for child, parent in pairs])
         reason = ""
         if extraction.truncated:
             reason = "truncated (node cap)"
@@ -343,6 +358,18 @@ class RepoIndex:
         like = f"%{text}%"
         return [dict(r) for r in self._db.execute(
             "SELECT * FROM symbols WHERE name LIKE ? ORDER BY length(name), path LIMIT ?", (like, limit))]
+
+    def supertypes_of(self, name: str) -> list[str]:
+        return [r["supertype"] for r in self._db.execute(
+            "SELECT DISTINCT supertype FROM supertypes WHERE name=? ORDER BY supertype", (name,))]
+
+    def implementers(self, name: str) -> list[dict]:
+        """Classes that name this type as a supertype: [{name, path, kind}], source files first."""
+        rows = self._db.execute(
+            "SELECT DISTINCT s.name AS name, s.path AS path, y.kind AS kind FROM supertypes s "
+            "LEFT JOIN symbols y ON y.path=s.path AND y.name=s.name AND y.kind IN ('class','interface','object') "
+            "WHERE s.supertype=? ORDER BY s.path", (name,))
+        return [dict(r) for r in rows]
 
     def symbols_for_file(self, path: str) -> list[dict]:
         return [dict(r) for r in self._db.execute(

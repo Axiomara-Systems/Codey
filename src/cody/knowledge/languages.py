@@ -361,3 +361,109 @@ def extract(spec: LanguageSpec, source: bytes) -> Optional[Extraction]:
     from tree_sitter import Parser
     tree = Parser(language).parse(source)
     return spec.walk(tree)
+
+
+# ---------------------------------------------------------------- supertypes (what a class extends / implements)
+
+_TYPE_KINDS = {"class", "interface", "object", "struct", "enum"}
+_IDENT = re.compile(r"[A-Za-z_][\w.]*")
+
+
+def _split_top(text: str, sep: str = ",") -> list[str]:
+    parts, depth, current = [], 0, []
+    for ch in text:
+        if ch in "(<[{":
+            depth += 1
+        elif ch in ")>]}":
+            depth -= 1
+        if ch == sep and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _clean_names(parts: list[str]) -> list[str]:
+    names = []
+    for part in parts:
+        part = re.sub(r"@\w+(\([^)]*\))?", "", part)                      # annotations
+        part = re.sub(r"\b(public|private|protected|virtual|open|final|abstract)\b", "", part).strip()
+        match = _IDENT.match(part)
+        if match:
+            names.append(match.group(0).rsplit(".", 1)[-1])
+    return names
+
+
+def _header(lines: list[str], start: int, name: str) -> str:
+    """Declaration text from the line that names the type to its opening brace or colon-body."""
+    text = " ".join(lines[start - 1:start + 7])
+    at = re.search(rf"\b(?:class|interface|object|struct|enum)\s+{re.escape(name)}\b", text)
+    if not at:
+        return ""
+    text = text[at.end():]
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch in "(<[":
+            depth += 1
+        elif ch in ")>]":
+            depth -= 1
+        elif depth == 0 and ch in "{;=":
+            return text[:i]
+    return text
+
+
+def supertypes(language: str, source: str, symbols) -> list[tuple[str, str]]:
+    """[(type, supertype)] read from the declaration headers of the indexed types."""
+    lines = source.splitlines()
+    out: list[tuple[str, str]] = []
+    for sym in symbols:
+        if sym.kind not in _TYPE_KINDS:
+            continue
+        header = _header(lines, sym.start_line, sym.name)
+        if not header:
+            continue
+        if language == "python":
+            inside = _balanced_parens(header)
+            names = _clean_names([p for p in _split_top(inside) if "=" not in p]) if inside else []
+        elif language == "cpp":
+            names = _clean_names(_split_top(header.split(":", 1)[1])) if ":" in header and "::" not in header.split(":", 1)[0] else []
+        else:  # kotlin, java
+            names = []
+            top = header
+            colon = _find_top(top, ":")
+            if colon >= 0:
+                names += _clean_names(_split_top(top[colon + 1:]))
+            for keyword in ("extends", "implements"):
+                m = re.search(rf"\b{keyword}\b(.*?)(?=\bimplements\b|\bpermits\b|$)", top, re.DOTALL)
+                if m:
+                    names += _clean_names(_split_top(m.group(1)))
+        for parent in names:
+            if parent and parent != sym.name:
+                out.append((sym.name, parent))
+    return out
+
+
+def _find_top(text: str, ch: str) -> int:
+    depth = 0
+    for i, c in enumerate(text):
+        if c in "(<[":
+            depth += 1
+        elif c in ")>]":
+            depth -= 1
+        elif c == ch and depth == 0:
+            return i
+    return -1
+
+
+def _balanced_parens(text: str) -> str:
+    text = text.lstrip()
+    if not text.startswith("("):
+        return ""
+    depth = 0
+    for i, c in enumerate(text):
+        depth += (c == "(") - (c == ")")
+        if depth == 0:
+            return text[1:i]
+    return ""
