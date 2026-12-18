@@ -54,6 +54,11 @@ class PatchGeneratorLLM:
         # Step 1: Get likely files from triage
         likely_files = list(triage_result.get("related_files", []))
         subsystems = triage_result.get("likely_subsystems", [])
+        # What the report itself names (files, classes, functions) beats keyword-ranked triage files.
+        named = self._files_named_in_report(f"{bug_title}\n{bug_description}")
+        likely_files = named + [f for f in likely_files if f not in named]
+        if named:
+            max_files_to_read = max(max_files_to_read, min(len(named), 4))
         if not likely_files:
             likely_files = self._files_from_bug_text(f"{bug_title}\n{bug_description}")
         
@@ -82,11 +87,83 @@ class PatchGeneratorLLM:
             return []
         
         # Step 5: Parse patches from response
-        patches = self._parse_patches(response.response)
+        patches = self._fix_patch_paths(self._parse_patches(response.response))
         logger.info(f"Generated {len(patches)} patches from LLM")
         
         return patches
     
+    def _source_files(self) -> list[str]:
+        out: list[str] = []
+        for path in self.workspace_path.rglob("*"):
+            if len(out) > 20000:
+                break
+            if not path.is_file() or path.suffix not in self._SOURCE_SUFFIXES:
+                continue
+            rel = path.relative_to(self.workspace_path)
+            if any(part in self._SKIP_DIRS for part in rel.parts):
+                continue
+            out.append(str(rel))
+        return out
+
+    def _files_named_in_report(self, text: str, limit: int = 4) -> list[str]:
+        """Files the report names directly: full paths, bare file names, or declared symbols.
+
+        Symbols come from Codey's own knowledge index when it holds this repository.
+        """
+        found: list[str] = []
+
+        def add(rel: str) -> None:
+            if rel not in found and len(found) < limit:
+                found.append(rel)
+
+        files = None
+        for match in re.findall(r"[\w./-]+\.(?:py|kt|java|cpp|h|js|ts)\b", text):
+            candidate = match.lstrip("./")
+            if (self.workspace_path / candidate).is_file():
+                add(candidate)
+                continue
+            if files is None:
+                files = self._source_files()
+            base = candidate.rsplit("/", 1)[-1]
+            hits = [f for f in files if f.rsplit("/", 1)[-1] == base]
+            if len(hits) == 1:
+                add(hits[0])
+        try:
+            from .knowledge import RepoIndex
+            db = Path(DEFAULT_SETTINGS.task_store_path).parent / "knowledge" / f"{self.workspace_path.name}.db"
+            if db.is_file():
+                index = RepoIndex(self.workspace_path, db, read_only=True)
+                names = set(re.findall(r"\b[A-Z][A-Za-z0-9]{4,}\b|\b[a-z]+[A-Z][A-Za-z0-9]+\b", text))
+                for name in sorted(names, key=len, reverse=True):
+                    paths = {row["path"] for row in index.find_symbol(name)
+                             if "test" not in row["path"].lower() and "/cpp/include/" not in row["path"]}
+                    if 0 < len(paths) <= 2:
+                        for path in sorted(paths):
+                            add(path)
+        except Exception as exc:  # the index is a help, never a requirement
+            logger.warning(f"Knowledge lookup failed: {exc}")
+        return found
+
+    def _fix_patch_paths(self, patches: list[dict]) -> list[dict]:
+        """Models often invent a directory prefix. Re-point to the real file when the name is unique."""
+        files = None
+        fixed: list[dict] = []
+        for patch in patches:
+            path = str(patch.get("file_path", ""))
+            if patch.get("operation_type") in ("modify", "delete") and path and not (self.workspace_path / path).is_file():
+                if files is None:
+                    files = self._source_files()
+                base = path.rsplit("/", 1)[-1]
+                hits = [f for f in files if f.rsplit("/", 1)[-1] == base]
+                if len(hits) == 1:
+                    logger.info(f"Patch path {path} corrected to {hits[0]}")
+                    patch = {**patch, "file_path": hits[0]}
+                else:
+                    logger.warning(f"Dropping patch for {path}: no such file ({len(hits)} name matches)")
+                    continue
+            fixed.append(patch)
+        return fixed
+
     _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".gradle", ".cxx"}
     _SOURCE_SUFFIXES = {".py", ".kt", ".java", ".cpp", ".h", ".js", ".ts"}
 
