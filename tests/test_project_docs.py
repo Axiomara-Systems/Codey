@@ -44,3 +44,45 @@ def test_agent_prompt_has_rules_between_tools_and_report(tmp_path):
     prompt = agent._prompt("Mic broken", "Tap does nothing")
     assert prompt.index("<tool name=\"search\"") < prompt.index("Never run git clean.") < prompt.index(TURN)
     assert prompt.endswith("Tap does nothing")
+
+
+def test_required_changelog_is_the_one_the_rules_name(tmp_path):
+    from cody.project_docs import required_changelog
+    (tmp_path / "AGENTS.md").write_text("Update [`CHANGE_LOG.md`](CHANGE_LOG.md) with changes.")
+    assert required_changelog(tmp_path) == ""            # named but absent
+    (tmp_path / "CHANGE_LOG.md").write_text("# Change Log\n")
+    assert required_changelog(tmp_path) == "CHANGE_LOG.md"
+    (tmp_path / "AGENTS.md").write_text("Be careful.")
+    assert required_changelog(tmp_path) == ""            # rules say nothing about it
+
+
+def _agent_with_change(repo: Path) -> PatchAgent:
+    agent = PatchAgent(repo, client=object(), index=False, checker=lambda files: {"status": "ok"})
+    (repo / "a.py").write_text("x = 1\n")
+    agent.tool_edit({"path": "a.py"}, "<old>x = 1</old><new>x = 2</new>")
+    agent.tool_check({}, "")
+    return agent
+
+
+def test_done_is_refused_without_the_change_log_entry(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("Update CHANGE_LOG.md.")
+    (tmp_path / "CHANGE_LOG.md").write_text("# Change Log\n\nold\n")
+    agent = _agent_with_change(tmp_path)
+    assert "CHANGE_LOG.md" in agent.tool_done({}, "fixed")
+    assert agent.outcome == {}
+    agent.tool_edit({"path": "CHANGE_LOG.md"}, "<old># Change Log</old><new># Change Log\n\n- fixed x</new>")
+    agent.tool_check({}, "")
+    assert agent.tool_done({}, "fixed") == "submitted"
+
+
+def test_change_log_reminder_gives_way_after_three_refusals(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("Update CHANGE_LOG.md.")
+    (tmp_path / "CHANGE_LOG.md").write_text("# Change Log\n")
+    agent = _agent_with_change(tmp_path)
+    assert [agent.tool_done({}, "fixed").startswith("error") for _ in range(3)] == [True, True, True]
+    assert agent.tool_done({}, "fixed") == "submitted"
+
+
+def test_no_rules_no_change_log_demand(tmp_path):
+    agent = _agent_with_change(tmp_path)
+    assert agent.tool_done({}, "fixed") == "submitted"

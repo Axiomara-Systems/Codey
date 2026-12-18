@@ -2,6 +2,7 @@
 
 ## 2026-12-18 (project rules)
 - The patch agent now sees the repository's own rules: `AGENTS.md`/`CLAUDE.md` in full (capped) plus a list of the project's Markdown documents with required reading marked. Previously Codey read no project documentation. `cody/project_docs.py`.
+- `done` is refused until the agent has updated the change log that the project's rules name (`required_changelog`), up to three times, then accepted.
 
 ## 2026-12-18 (patch agent)
 - New `cody.agent`: bug fixes are written by a tool-using agent loop with a short prompt (the report, plus tools to search the knowledge index, read and edit files, and compile-check) instead of a prompt full of pasted code. `done` is refused until the latest edit compiles. Transcripts are saved in `agent-runs/`. `CODEY_PATCH_AGENT=0` restores the old one-shot generator. See `docs/PATCH_AGENT.md`.

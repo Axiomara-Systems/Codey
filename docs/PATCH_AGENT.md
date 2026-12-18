@@ -22,7 +22,9 @@ Tools (text protocol, `<tool name="...">`): `search`, `find_symbol`, `implemente
   "which classes implement or extend X" from the supertypes table.
 - Edits are held in memory. `check` applies them to a scratch clone (`<workspaces>/tasks/_agent-<repo>`) and
   compiles (Gradle compile task for Android/Kotlin, `py_compile` for Python).
-- `done` is refused until the latest edit has passed `check`. `give_up` ends with no patch.
+- `done` is refused until the latest edit has passed `check`. If the repository's rule files name a change log that
+exists (for Alfred, `CHANGE_LOG.md`), `done` is also refused until the agent has edited it; after three refusals it
+is accepted anyway, since a fix is worth more than a missing note. `give_up` ends with no patch.
 - Limits: 100 steps, 2400 s deadline, history trimmed at about 100k characters, a nudge when the model repeats
   itself. The parser tolerates bare `<done>`/`<search .../>` tags and strips `<think>` blocks.
 - Every run's transcript is saved under `<data dir>/agent-runs/`. Read these first when a fix looks wrong.

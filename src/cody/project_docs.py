@@ -72,3 +72,20 @@ def project_context(workspace: Path) -> str:
         out.append("Documents in this repository (open them with read_file when they matter, for example the "
                    "development plan, the conventions and the change log you are asked to update):\n" + docs)
     return "\n\n".join(out)
+
+
+CHANGELOG_NAME = re.compile(r"[\w./-]*change[_-]?log[\w./-]*\.md", re.IGNORECASE)
+
+
+def required_changelog(workspace: Path) -> str:
+    """The change log the project's rules tell contributors to update, or ''.
+
+    The first change log file named in the rule files that exists in the repository.  A project whose rules say
+    nothing about a change log is not asked for one.
+    """
+    root = Path(workspace)
+    for name in RULE_FILES:
+        for match in CHANGELOG_NAME.findall(_read(root / name)):
+            if (root / match).is_file():
+                return match
+    return ""
