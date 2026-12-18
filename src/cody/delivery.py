@@ -5,7 +5,7 @@ A fix that Codey has verified is offered to the project as a branch in the proje
 commit message and PR body carry the verification evidence.  Codey never pushes to an existing branch of the project.
 
 Credentials: Codey uses his own GitHub token, read from the file named by ``CODEY_GITHUB_TOKEN_FILE`` (default
-``~/.config/codey/github-token``).  It is handed to git through an askpass helper and to ``gh`` through the
+``~/.config/codey/github.token``).  It is handed to git through an askpass helper and to ``gh`` through the
 environment, never on a command line.  Where the canonical repository lives comes from ``CODEY_DELIVERY_REMOTES``
 (JSON, ``{"alfred": "git@github.com:org/Alfred.git"}``) and otherwise from the ``origin`` of Codey's reference clone.
 
@@ -32,7 +32,15 @@ def _git(path: Path, *args: str, check: bool = True, timeout: int = 120, env: di
 
 
 def token_file() -> Path:
-    return Path(os.environ.get("CODEY_GITHUB_TOKEN_FILE", str(Path.home() / ".config" / "codey" / "github-token")))
+    """CODEY_GITHUB_TOKEN_FILE, else ~/.config/codey/github.token (or github-token) if present."""
+    configured = os.environ.get("CODEY_GITHUB_TOKEN_FILE")
+    if configured:
+        return Path(configured)
+    folder = Path.home() / ".config" / "codey"
+    for name in ("github.token", "github-token"):
+        if (folder / name).is_file():
+            return folder / name
+    return folder / "github.token"
 
 
 def github_slug(url: str) -> str:

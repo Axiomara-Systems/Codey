@@ -164,3 +164,17 @@ def test_pull_request_is_opened_with_gh_and_evidence(tmp_path, monkeypatch):
     assert "pr create --repo o/r --head codey/fix-abc --base main" in called and "GH_TOKEN=tkn" in called
     assert "Verification:** verified" in called or "verified - 1 test fixed" in called
     assert delivery.open_pull_request(tmp_path, "o/r", "b", "", "t", "T", RESULT, delivery._Credentials())["pr_error"]
+
+
+def test_token_file_default_accepts_either_name(tmp_path, monkeypatch):
+    monkeypatch.delenv("CODEY_GITHUB_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    folder = tmp_path / ".config" / "codey"
+    folder.mkdir(parents=True)
+    assert delivery.token_file() == folder / "github.token"          # nothing there yet: the documented name
+    (folder / "github-token").write_text("a")
+    assert delivery.token_file() == folder / "github-token"
+    (folder / "github.token").write_text("b")
+    assert delivery.token_file() == folder / "github.token"          # the documented name wins
+    monkeypatch.setenv("CODEY_GITHUB_TOKEN_FILE", str(tmp_path / "x"))
+    assert delivery.token_file() == tmp_path / "x"
