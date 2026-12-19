@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-19 (test-first agent)
+- The patch agent now works test-first on Gradle projects: source edits are refused until a unit test he wrote fails on the unchanged code (`test` tool), and `done` is refused until that test passes with his fix. `no_unit_test <reason>` is the escape hatch for bugs a JVM test cannot show (device, microphone, screen); such fixes are marked `reproduced: waived`. The agent deadline is now 3600 s.
+
 ## 2026-12-19 (verification fallback)
 - Gradle verification: when the fix's own tests cannot be built on the original code (they use a class the fix introduces), the verdict is no longer stuck at `unproven`. Codey writes a test of the code the fix modified and judges by that (`_prove_with_authored_test`). Found on a real report where the agent's new helper class and its test left the baseline unable to compile.
 
