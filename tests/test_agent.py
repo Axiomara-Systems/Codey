@@ -159,3 +159,13 @@ def test_a_repeated_reply_is_called_out(repo, tmp_path):
     agent, client = make(repo, tmp_path, "thinking", "thinking", "thinking", max_steps=3)
     agent.run("t", "d")
     assert "same reply again" in client.seen[2][-1]["content"]
+
+
+def test_paths_with_double_slashes_are_the_same_file(repo, tmp_path):
+    agent, _ = make(repo, tmp_path)
+    agent.tool_edit({"path": "app/src/main/java/x/Core.kt"}, "<old>Stub()</old><new>Real()</new>")
+    reply = agent.tool_edit({"path": "app/src/main/java//x/./Core.kt"}, "<old>other()</old><new>another()</new>")
+    assert reply.startswith("edited") and list(agent.files) == ["app/src/main/java/x/Core.kt"]
+    assert "Real()" in agent.files["app/src/main/java/x/Core.kt"] and "another()" in agent.files["app/src/main/java/x/Core.kt"]
+    assert agent._safe(".github/workflows/x.yml") == ".github/workflows/x.yml"
+    assert agent._safe("../x") is None

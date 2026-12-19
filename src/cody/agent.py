@@ -11,6 +11,7 @@ import fcntl
 import json
 import logging
 import os
+import posixpath
 import re
 import subprocess
 import time
@@ -179,10 +180,11 @@ class PatchAgent:
             return None
 
     def _safe(self, path: str) -> Optional[str]:
-        path = (path or "").strip().lstrip("./")
+        path = (path or "").strip()
         if not path or path.startswith("/") or ".." in Path(path).parts or ".git" in Path(path).parts:
             return None
-        return path
+        path = posixpath.normpath(path)      # "a//b" and "./a/b" are the file "a/b": one name, one in-memory copy
+        return None if path in ("", ".") else path
 
     def _text(self, path: str) -> Optional[str]:
         if path in self.files:
