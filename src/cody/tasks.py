@@ -396,7 +396,7 @@ class TaskStore:
             # Generate patches using LLM
             if os.environ.get("CODEY_PATCH_AGENT", "1") != "0":
                 from .agent import PatchAgent
-                generator = PatchAgent(workspace_path=workspace_path)
+                generator = PatchAgent(workspace_path=workspace_path, task_id=task_id)
             else:
                 generator = PatchGeneratorLLM(workspace_path=workspace_path)
             patches = generator.generate_patches_for_bug(
@@ -913,6 +913,10 @@ class TaskStore:
                 timeout_seconds=timeout_seconds,
                 allowed_roots=[workspace_ref],
             )
+
+        if command_type == FIX_VERIFICATION and result.get("verdict"):
+            from .episodes import EpisodeStore   # what verification decided is part of what the attempt taught
+            EpisodeStore().set_verdict(task.task_id, result["verdict"], result.get("reason") or "")
 
         # Record verification artifact
         verification_artifact = self._write_artifact(

@@ -29,6 +29,26 @@ is accepted anyway, since a fix is worth more than a missing note. `give_up` end
   itself. The parser tolerates bare `<done>`/`<search .../>` tags and strips `<think>` blocks.
 - Every run's transcript is saved under `<data dir>/agent-runs/`. Read these first when a fix looks wrong.
 
+### Step budget
+
+At 40% and 70% of the step budget with no edit, at 70% and 85% with an edit that has not been checked, and when 10 steps
+remain, the result of the step carries a short reminder ("You have not changed anything yet... make your best edit now,
+or give_up and say what you found"). An agent that only reads is pushed to commit or to hand back its findings.
+
+### Episodic memory
+
+Every attempt, whether it submits, gives up or runs out of steps, ends with one more model call: the agent writes up to
+six lines for its future self (cause, files that matter, what it tried, what blocked it, what to do first next time).
+`cody/episodes.py` stores that with the report, the files read and changed, the outcome and the step count in
+`data/episodes.db` (SQLite, full-text search; override with `CODEY_EPISODES_PATH`). If the model cannot answer, plain
+facts are stored instead. When verification later judges the patch, its verdict is added to the same episode, so
+the memory distinguishes a success (`verified`), a near miss (`no_regression`, `unproven`, or a patch not yet judged)
+and a failure (`regressed`, `error`, no patch).
+
+At the start of a new attempt the closest earlier episodes in the same repository (best three by full-text match on
+the report) are added to the prompt under "Notes from your earlier attempts on similar reports". Nothing is added when
+nothing matches. Memory errors never fail an attempt.
+
 Model calls go through `OllamaClient.chat_messages` (Ollama `/api/chat`, temperature 0.2).
 
 `CODEY_PATCH_AGENT=0` switches back to the older one-shot `PatchGeneratorLLM` (`llm_patches.py`).
