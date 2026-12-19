@@ -508,6 +508,11 @@ class PatchAgent:
                 break
             self._trim(messages)
             answer = self.client.chat_messages(messages, self.model)
+            for pause in (5, 20, 60):  # the cloud model drops a request now and then
+                if answer.ok:
+                    break
+                time.sleep(pause)
+                answer = self.client.chat_messages(messages, self.model)
             if not answer.ok:
                 self.outcome = {"result": "gave_up", "reason": f"the model could not be reached: {answer.error}"}
                 break
@@ -516,7 +521,14 @@ class PatchAgent:
             messages.append({"role": "assistant", "content": reply})
             call = parse_tool(reply)
             if call is None:
-                result = 'Reply with one tool call, for example <tool name="search" q="text"/>.'
+                if re.search(r"<tool\b", reply) and "</tool>" not in reply and not re.search(r"<tool\b[^>]*/>", reply):
+                    result = (
+                        "Your reply was cut off before the closing </tool>, so nothing was done. "
+                        "Replies have a length limit: send a much shorter piece. Create the file with only "
+                        "one or two tests, then add more with separate edit calls."
+                    )
+                else:
+                    result = 'Reply with one tool call, for example <tool name="search" q="text"/>.'
             else:
                 name, attrs, body = call
                 handler = getattr(self, f"tool_{name}", None)
