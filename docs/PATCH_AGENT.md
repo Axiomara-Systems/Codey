@@ -66,6 +66,10 @@ For Gradle projects (`gradle_runner.py`):
 2. If no test reaches the change, run a compile check. A change that does not compile is `regressed`.
 3. Then Codey writes a regression test for the bug (`test_authoring.py`, two attempts, committed to the fix branch as
    `<Stem>FixRegressionTest`) so there is a test that fails before and passes after.
+3a. If the fix's own tests cannot run on the original code (they use a class the fix adds, so they do not compile
+   there), they show nothing about the bug. Codey then writes a test of the code the fix *modified* (the same authoring
+   step as above) and judges the fix by that: it must fail on the original and pass on the fix. If no such test can be
+   written the verdict stays `unproven`, with the reason.
 4. Each side (before, after) runs `CODEY_VERIFY_RUNS` times (default 2). A test counts as failing only if it failed in
    every run. Tests that passed some runs and failed others are reported as `flaky_tests` and excluded from the
    verdict, so a flaky suite cannot produce a false `verified`.
