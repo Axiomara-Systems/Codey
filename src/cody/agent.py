@@ -19,6 +19,7 @@ from typing import Callable, Optional
 
 from .config import DEFAULT_SETTINGS
 from .llm import OllamaClient
+from .project_docs import project_context, required_changelog
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ DEADLINE_SECONDS = 2400
 RESULT_CHARS = 5000
 HISTORY_CHARS = 100_000
 READ_LINES = 160
+CHANGELOG_REMINDERS = 3      # how often done is refused for a missing change log entry; a fix is worth more than a note
 
 SYSTEM_PROMPT = """You are Codey, the autonomous coding expert for the Alfred Android Assistant System.
 
@@ -46,7 +48,9 @@ These are your tools. Reply with exactly one tool call per turn and nothing afte
 <tool name="done">one line saying what you changed</tool>   submit; allowed once check has passed
 <tool name="give_up">why this cannot be fixed safely</tool>
 
-This turn is a bug fix attempt. Here is the report:
+"""
+
+TURN = """This turn is a bug fix attempt. Here is the report:
 """
 
 TOOL = re.compile(r"<tool\s+([^>]*?)(?:/>|>(.*?)</tool>)", re.DOTALL)
@@ -155,6 +159,8 @@ class PatchAgent:
         self.checked_version = -1
         self.check_status = ""
         self.outcome: dict = {}
+        self.changelog = required_changelog(self.workspace)   # '' when the project's rules ask for none
+        self.changelog_reminders = 0
 
     # ------------------------------------------------------------------ setup
 
@@ -297,6 +303,10 @@ class PatchAgent:
             return "error: you have made no changes; make them, or give_up"
         if self.checked_version != self.version:
             return "error: run check on your latest changes first"
+        if self.changelog and self.changelog not in self.files and self.changelog_reminders < CHANGELOG_REMINDERS:
+            self.changelog_reminders += 1
+            return (f"error: this repository's rules require {self.changelog} to be updated with every change. "
+                    f"Add an entry at the top of {self.changelog} (read_file its first lines, then edit), run check, then done.")
         self.outcome = {"result": "patches", "summary": body.strip()[:500]}
         return "submitted"
 
@@ -316,10 +326,17 @@ class PatchAgent:
                 total -= len(message["content"]) - 10
                 message["content"] = "[omitted]"
 
+    def _prompt(self, title: str, description: str) -> str:
+        context = project_context(self.workspace)
+        head = SYSTEM_PROMPT.rstrip("\n") + "\n\n"
+        if context:
+            head += context + "\n\n"
+        return f"{head}{TURN}\nTitle: {title}\n\n{description}"
+
     def run(self, title: str, description: str) -> list[dict]:
         messages = [
             {"role": "system", "content": "You are Codey."},
-            {"role": "user", "content": f"{SYSTEM_PROMPT}\nTitle: {title}\n\n{description}"},
+            {"role": "user", "content": self._prompt(title, description)},
         ]
         started = time.time()
         transcript: list[dict] = []

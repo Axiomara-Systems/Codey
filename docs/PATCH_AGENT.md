@@ -9,6 +9,12 @@ How Codey turns a bug report into a verified fix. Code: `src/cody/agent.py`, `sr
 the tool list, then "This turn is a bug fix attempt. Here is the report:" with the report title and description.
 No code is pasted in; the model finds what it needs with tools.
 
+Between the tool list and the report the harness adds the repository's own rules (`cody/project_docs.py`): the full
+text of `AGENTS.md` (or `CLAUDE.md`), up to 14,000 characters, and one line per top-level or `docs/` Markdown file with
+its title. Files that `AGENTS_READ_ME_FIRST.md` or `AGENTS.md` names are marked "required reading", so the agent can
+open the development plan, conventions and change log with `read_file`. A project with none of these files gets
+nothing extra.
+
 Tools (text protocol, `<tool name="...">`): `search`, `find_symbol`, `implementers`, `outline`, `read_file`, `edit`,
 `create_file`, `check`, `done`, `give_up`.
 
@@ -16,7 +22,9 @@ Tools (text protocol, `<tool name="...">`): `search`, `find_symbol`, `implemente
   "which classes implement or extend X" from the supertypes table.
 - Edits are held in memory. `check` applies them to a scratch clone (`<workspaces>/tasks/_agent-<repo>`) and
   compiles (Gradle compile task for Android/Kotlin, `py_compile` for Python).
-- `done` is refused until the latest edit has passed `check`. `give_up` ends with no patch.
+- `done` is refused until the latest edit has passed `check`. If the repository's rule files name a change log that
+exists (for Alfred, `CHANGE_LOG.md`), `done` is also refused until the agent has edited it; after three refusals it
+is accepted anyway, since a fix is worth more than a missing note. `give_up` ends with no patch.
 - Limits: 100 steps, 2400 s deadline, history trimmed at about 100k characters, a nudge when the model repeats
   itself. The parser tolerates bare `<done>`/`<search .../>` tags and strips `<think>` blocks.
 - Every run's transcript is saved under `<data dir>/agent-runs/`. Read these first when a fix looks wrong.
