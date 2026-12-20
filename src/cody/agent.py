@@ -11,6 +11,7 @@ import fcntl
 import json
 import logging
 import os
+import posixpath
 import re
 import subprocess
 import time
@@ -19,6 +20,7 @@ from typing import Callable, Optional
 
 from .config import DEFAULT_SETTINGS
 from .llm import OllamaClient
+from . import episodes as episode_memory
 from .project_docs import project_context, required_changelog
 
 logger = logging.getLogger(__name__)
@@ -143,7 +145,8 @@ class ScratchChecker:
 class PatchAgent:
     def __init__(self, workspace_path: str | Path, *, client=None, model: Optional[str] = None, index=None,
                  checker: Optional[Callable[[dict], dict]] = None, max_steps: int = MAX_STEPS,
-                 deadline_seconds: int = DEADLINE_SECONDS, transcript_dir: Optional[Path] = None):
+                 deadline_seconds: int = DEADLINE_SECONDS, transcript_dir: Optional[Path] = None,
+                 task_id: str = "", episodes=None):
         self.workspace = Path(workspace_path).resolve()
         self.client = client or OllamaClient(endpoint=DEFAULT_SETTINGS.ollama_primary_url, timeout=600.0)
         self.model = model or DEFAULT_SETTINGS.primary_model
@@ -152,6 +155,9 @@ class PatchAgent:
         self.max_steps = max_steps
         self.deadline_seconds = deadline_seconds
         self.transcript_dir = transcript_dir
+        self.task_id = task_id
+        self.episodes = episodes if episodes is not None else episode_memory.EpisodeStore()
+        self.read_paths: list[str] = []
         self.files: dict[str, str] = {}      # path -> current text, for files this run changed or created
         self.created: set[str] = set()
         self.edits: list[dict] = []
@@ -174,10 +180,11 @@ class PatchAgent:
             return None
 
     def _safe(self, path: str) -> Optional[str]:
-        path = (path or "").strip().lstrip("./")
+        path = (path or "").strip()
         if not path or path.startswith("/") or ".." in Path(path).parts or ".git" in Path(path).parts:
             return None
-        return path
+        path = posixpath.normpath(path)      # "a//b" and "./a/b" are the file "a/b": one name, one in-memory copy
+        return None if path in ("", ".") else path
 
     def _text(self, path: str) -> Optional[str]:
         if path in self.files:
@@ -241,6 +248,8 @@ class PatchAgent:
         text = self._text(path) if path else None
         if text is None:
             return "error: no such file (paths are relative to the repository root)"
+        if path not in self.read_paths:
+            self.read_paths.append(path)
         lines = text.splitlines()
         try:
             start = max(1, int(attrs.get("start", 1)))
@@ -326,11 +335,26 @@ class PatchAgent:
                 total -= len(message["content"]) - 10
                 message["content"] = "[omitted]"
 
+    def _budget_note(self, step: int) -> str:
+        """A reminder of how much of the budget is gone, at a few fixed points, so the agent commits in time."""
+        last = self.max_steps
+        if self.edits and self.checked_version != self.version and step in (int(last * 0.7), int(last * 0.85)):
+            return f"[step {step} of {last}] You have edited but not checked. Run check, then done."
+        if not self.edits and step in (int(last * 0.4), int(last * 0.7)):
+            return (f"[step {step} of {last}] You have not changed anything yet. You have looked enough: make your best "
+                    "edit now, or give_up and say what you found and what you would change.")
+        if step == last - 10:
+            return "[10 steps left] Submit with done, or give_up and state your findings."
+        return ""
+
     def _prompt(self, title: str, description: str) -> str:
         context = project_context(self.workspace)
         head = SYSTEM_PROMPT.rstrip("\n") + "\n\n"
         if context:
             head += context + "\n\n"
+        earlier = episode_memory.render(self.episodes.recall(self.workspace.name, title, description)) if self.episodes else ""
+        if earlier:
+            head += "Notes from your earlier attempts on similar reports in this repository:\n" + earlier + "\n\n"
         return f"{head}{TURN}\nTitle: {title}\n\n{description}"
 
     def run(self, title: str, description: str) -> list[dict]:
@@ -364,6 +388,9 @@ class PatchAgent:
                     result = f"error: {name} failed: {exc}"
             if repeated and not self.outcome:
                 result += " (You just sent the same reply again. Do something different, or give_up.)"
+            note = self._budget_note(step)
+            if note and not self.outcome:
+                result += "\n\n" + note
             transcript.append({"step": step, "reply": reply[:1500], "result": result[:1500]})
             if self.outcome:
                 break
@@ -371,11 +398,38 @@ class PatchAgent:
         else:
             self.outcome = {"result": "gave_up", "reason": f"no submission after {self.max_steps} steps"}
         self.outcome["steps"] = len(transcript)
+        self.outcome["lessons"] = self._reflect(messages)
         self._save(title, transcript)
+        self._remember(title, description)
         logger.info(f"Patch agent finished: {self.outcome}")
         if self.outcome.get("result") != "patches":
             return []
         return [{**e, "description": self.outcome.get("summary", "Codey agent patch")} for e in self.edits]
+
+    def _reflect(self, messages: list[dict]) -> str:
+        """The agent's own lessons from this attempt, in a few lines.  Falls back to plain facts if the model cannot say."""
+        facts = (f"{self.outcome.get('result')}"
+                 + (f": {self.outcome.get('reason') or self.outcome.get('summary')}" if (self.outcome.get("reason") or self.outcome.get("summary")) else "")
+                 + f". Read: {', '.join(self.read_paths[-8:]) or 'nothing'}. Changed: {', '.join(sorted(self.files)) or 'nothing'}.")
+        question = ("The attempt is over (" + str(self.outcome.get("result")) + "). For your future self, in at most six short "
+                    "lines of plain text and no tool call: what the cause of the bug appears to be, which files matter, what "
+                    "you tried, what blocked you or went wrong, and what to do first next time.")
+        try:
+            answer = self.client.chat_messages(messages + [{"role": "user", "content": question}], self.model)
+            text = (answer.response or "").strip() if answer.ok else ""
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+            if text and parse_tool(text) is None:
+                return f"{text[:episode_memory.LESSON_CHARS]}\n[{facts}]"[:episode_memory.LESSON_CHARS + 400]
+        except Exception as exc:
+            logger.warning(f"Could not ask for lessons: {exc}")
+        return facts
+
+    def _remember(self, title: str, description: str) -> None:
+        if not self.episodes:
+            return
+        self.episodes.save(repo=self.workspace.name, task_id=self.task_id, title=title, report=description,
+                           outcome=str(self.outcome.get("result")), steps=int(self.outcome.get("steps", 0)),
+                           files_read=self.read_paths, files_edited=sorted(self.files), lessons=self.outcome.get("lessons", ""))
 
     def _save(self, title: str, transcript: list[dict]) -> None:
         try:

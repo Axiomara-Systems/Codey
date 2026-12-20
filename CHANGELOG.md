@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-19 (step budget, episodic memory)
+- The patch agent gets reminders as its step budget runs down, so one that only reads is told to edit or hand back its findings. After every attempt it writes lessons for its future self, stored in `data/episodes.db` (`cody.episodes`) with the outcome and, later, the verification verdict; similar earlier episodes are shown at the start of the next attempt on the same repository. See `docs/PATCH_AGENT.md`.
+
 ## 2026-12-18 (project rules)
 - The patch agent now sees the repository's own rules: `AGENTS.md`/`CLAUDE.md` in full (capped) plus a list of the project's Markdown documents with required reading marked. Previously Codey read no project documentation. `cody/project_docs.py`.
 - `done` is refused until the agent has updated the change log that the project's rules name (`required_changelog`), up to three times, then accepted.
