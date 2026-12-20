@@ -339,19 +339,20 @@ class GitWorkspace:
 
     @staticmethod
     def _configure_git_identity(workspace_dir: Path) -> None:
-        subprocess.run(
-            ["git", "config", "user.email", "codey@local"],
-            cwd=workspace_dir,
-            check=False,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["git", "config", "user.name", "Codey"],
-            cwd=workspace_dir,
-            check=False,
-            capture_output=True,
-        )
-    
+        """Commit as Codey's own GitHub identity.
+
+        The address is deployment configuration, never code: CODEY_GIT_EMAIL / CODEY_GIT_NAME, else the user's global git
+        config (so GitHub credits the commits to his account), else a harmless local placeholder.
+        """
+        def global_value(key: str) -> str:
+            probe = subprocess.run(["git", "config", "--global", "--get", key], capture_output=True, text=True, check=False)
+            return probe.stdout.strip()
+
+        email = os.environ.get("CODEY_GIT_EMAIL") or global_value("user.email") or "codey@local"
+        name = os.environ.get("CODEY_GIT_NAME") or global_value("user.name") or "Codey"
+        for key, value in (("user.email", email), ("user.name", name)):
+            subprocess.run(["git", "config", key, value], cwd=workspace_dir, check=False, capture_output=True)
+
     def create_fix_branch(self) -> GitBranchResult:
         """Create an isolated branch for this bug fix.
 

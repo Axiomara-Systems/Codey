@@ -130,6 +130,12 @@ Responses:
 - `ollama-local` - Local fallback LLM
 - `stub` - All providers unavailable, message queued
 
+## Bug fixing
+
+Codey can fix bugs reported through Orty: an agent loop writes the change, Gradle/pytest verification judges it, and a
+verified fix becomes a pull request. See [docs/PATCH_AGENT.md](docs/PATCH_AGENT.md) for the loop, verdicts, environment
+variables and how to start a live instance.
+
 ## Testing
 
 ### Run All Tests
