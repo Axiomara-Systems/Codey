@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Documented the optional MCP client (`docs/MCP_CLIENT.md`): configure any MCP servers, deny-by-default tool lists, tokens from environment variables, and a note on adapting servers that do not speak the full protocol. The client stays isolated from the rest of Codey.
+
 ## [0.2.0] - 2026-02-26
 
 ### Added
