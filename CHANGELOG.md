@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-19 (API authentication)
+- The HTTP API was open to anything that could reach the port: `/chat`, `/run` and every task endpoint took no credentials. Every route except `/health` and `/login` now needs a token, as `Authorization: Bearer <token>` or, for the browser dashboard, a cookie set by the new `/login` page. The token is `CODEY_API_KEY` or the file `CODEY_API_KEY_FILE` (default `~/.config/codey/api.token`), at least 24 characters. With no usable token the API answers 503 instead of running open; `CODEY_AUTH_DISABLED=true` opts out explicitly. `python -m cody.api_ui` now binds 127.0.0.1 (`CODEY_HOST` to change it) instead of 0.0.0.0. `cody/api_auth.py`.
+
 ## 2026-12-19 (test-first agent)
 - The patch agent now works test-first on Gradle projects: source edits are refused until a unit test he wrote fails on the unchanged code (`test` tool), and `done` is refused until that test passes with his fix. `no_unit_test <reason>` is the escape hatch for bugs a JVM test cannot show (device, microphone, screen); such fixes are marked `reproduced: waived`. The agent deadline is now 3600 s.
 
