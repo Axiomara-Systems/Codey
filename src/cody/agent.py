@@ -20,13 +20,15 @@ from typing import Callable, Optional
 
 from .config import DEFAULT_SETTINGS
 from .llm import OllamaClient
+import contextlib
+
 from . import episodes as episode_memory
 from .project_docs import project_context, required_changelog
 
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 100
-DEADLINE_SECONDS = 2400
+DEADLINE_SECONDS = 3600      # test runs are minutes each; Orty waits longer than this for a plan
 RESULT_CHARS = 5000
 HISTORY_CHARS = 100_000
 READ_LINES = 160
@@ -46,6 +48,9 @@ These are your tools. Reply with exactly one tool call per turn and nothing afte
 <new>the replacement</new>
 </tool>
 <tool name="create_file" path="app/src/..."><content>the whole new file</content></tool>
+<tool name="test"/>                                   run the unit tests you wrote: first on the unchanged code, where they must fail
+                                                      and show the bug; then with your fix, where they must pass
+<tool name="no_unit_test">why</tool>                  only if a unit test cannot show this bug (device, microphone, screen)
 <tool name="check"/>                                  compile your changes and show the errors
 <tool name="done">one line saying what you changed</tool>   submit; allowed once check has passed
 <tool name="give_up">why this cannot be fixed safely</tool>
@@ -59,7 +64,7 @@ TOOL = re.compile(r"<tool\s+([^>]*?)(?:/>|>(.*?)</tool>)", re.DOTALL)
 ATTR = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
 
 
-TOOLS = ("search", "find_symbol", "implementers", "outline", "read_file", "edit", "create_file", "check", "done", "give_up")
+TOOLS = ("search", "find_symbol", "implementers", "outline", "read_file", "edit", "create_file", "test", "no_unit_test", "check", "done", "give_up")
 BARE = re.compile(r"<(" + "|".join(TOOLS) + r")\b([^>]*?)(?:/>|>(.*?)</\1>)", re.DOTALL)
 
 
@@ -106,24 +111,63 @@ class ScratchChecker:
             raise RuntimeError((done.stderr or done.stdout).strip()[:300])
         return done.stdout.strip()
 
-    def __call__(self, files: dict[str, str]) -> dict:
-        from . import gradle_runner
-
+    @contextlib.contextmanager
+    def _locked(self):
         self.scratch.parent.mkdir(parents=True, exist_ok=True)
         lock = open(str(self.scratch) + ".lock", "w")
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            if not (self.scratch / ".git").is_dir():
-                subprocess.run(["git", "clone", "-q", "--local", str(self.workspace), str(self.scratch)],
-                               check=True, capture_output=True, text=True)
-            head = self._git("rev-parse", "HEAD", cwd=self.workspace)
-            self._git("fetch", "-q", str(self.workspace), head)
-            self._git("checkout", "-q", "-f", "--detach", head)
-            self._git("clean", "-q", "-fd", "--exclude=build", "--exclude=.gradle")
-            for relative, text in files.items():
-                target = self.scratch / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text, encoding="utf-8")
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.close()
+
+    def _sync(self, files: dict[str, str]) -> None:
+        """The scratch clone at the workspace's commit with the agent's files written over it.  Caller holds the lock."""
+        if not (self.scratch / ".git").is_dir():
+            subprocess.run(["git", "clone", "-q", "--local", str(self.workspace), str(self.scratch)],
+                           check=True, capture_output=True, text=True)
+        head = self._git("rev-parse", "HEAD", cwd=self.workspace)
+        self._git("fetch", "-q", str(self.workspace), head)
+        self._git("checkout", "-q", "-f", "--detach", head)
+        self._git("clean", "-q", "-fd", "--exclude=build", "--exclude=.gradle")
+        for relative, text in files.items():
+            target = self.scratch / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+    def test(self, files: dict[str, str], test_paths: list[str]) -> dict:
+        """Run the unit tests in the given files against the agent's files.  {"status": passed|failed|broken|unknown, ...}"""
+        from . import gradle_runner
+
+        with self._locked():
+            try:
+                self._sync(files)
+                mods = gradle_runner.modules(self.scratch)
+                selection: dict[str, set[str]] = {}
+                for path in test_paths:
+                    if (self.scratch / path).is_file():
+                        module, _ = gradle_runner.module_of(path, mods)
+                        selection.setdefault(module, set()).add(gradle_runner._class_name(self.scratch, path))
+                if not selection:
+                    return {"status": "unknown", "detail": "there is no test file to run"}
+                env = gradle_runner.gradle_environment()
+                gradle_runner.seed_missing_artifacts(self.scratch, gradle_runner.seed_roots(self.workspace))
+                suite = gradle_runner.run_selected(self.scratch, selection, mods, env=env, timeout_seconds=self.timeout_seconds)
+            except Exception as exc:
+                return {"status": "unknown", "detail": f"could not run the tests: {exc}"[:300]}
+        if not suite.ran:
+            return {"status": "broken", "detail": suite.summary[:600]}
+        if suite.failures:
+            return {"status": "failed", "failures": sorted(suite.failures)[:6], "detail": suite.summary}
+        return {"status": "passed", "detail": suite.summary}
+
+    def __call__(self, files: dict[str, str]) -> dict:
+        from . import gradle_runner
+
+        with self._locked():
+          try:
+            self._sync(files)
             if (self.scratch / "gradlew").is_file():
                 env = gradle_runner.gradle_environment()
                 gradle_runner.seed_missing_artifacts(self.scratch, gradle_runner.seed_roots(self.workspace))
@@ -135,18 +179,15 @@ class ScratchChecker:
                 if done.returncode:
                     return {"status": "broken", "detail": (done.stderr or done.stdout).strip()[-400:]}
             return {"status": "ok", "detail": "python files compile" if python else "nothing to compile"}
-        except Exception as exc:
+          except Exception as exc:
             return {"status": "unknown", "detail": f"could not check: {exc}"[:300]}
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            lock.close()
 
 
 class PatchAgent:
     def __init__(self, workspace_path: str | Path, *, client=None, model: Optional[str] = None, index=None,
                  checker: Optional[Callable[[dict], dict]] = None, max_steps: int = MAX_STEPS,
                  deadline_seconds: int = DEADLINE_SECONDS, transcript_dir: Optional[Path] = None,
-                 task_id: str = "", episodes=None):
+                 task_id: str = "", episodes=None, tester: Optional[Callable[[dict, list], dict]] = None):
         self.workspace = Path(workspace_path).resolve()
         self.client = client or OllamaClient(endpoint=DEFAULT_SETTINGS.ollama_primary_url, timeout=600.0)
         self.model = model or DEFAULT_SETTINGS.primary_model
@@ -165,6 +206,15 @@ class PatchAgent:
         self.checked_version = -1
         self.check_status = ""
         self.outcome: dict = {}
+        # Test-first workflow: only where the project can run unit tests (Gradle) and a runner exists.
+        self.tester = tester if tester is not None else (
+            getattr(self.checker, "test", None) if (self.workspace / "gradlew").is_file() else None)
+        self.reproduced = ""            # "" | "reproduced" | "waived"
+        self.waiver = ""
+        self.fix_edits = False          # has any non-test source been changed
+        self.code_version = 0           # bumps on every change to a non-document file
+        self.tested_version = -1
+        self.test_status = ""
         self.changelog = required_changelog(self.workspace)   # '' when the project's rules ask for none
         self.changelog_reminders = 0
 
@@ -265,6 +315,9 @@ class PatchAgent:
         old, new = _section(body, "old"), _section(body, "new")
         if not path or old is None or new is None:
             return "error: edit needs path, <old>..</old> and <new>..</new>"
+        refused = self._reproduction_gate(path)
+        if refused:
+            return refused
         text = self._text(path)
         if text is None:
             return "error: no such file; use create_file for a new one"
@@ -273,6 +326,7 @@ class PatchAgent:
             return (f"error: <old> must occur exactly once in {path}; it occurs {count} times. "
                     "Include more surrounding lines, or read_file to copy the text exactly.")
         self.files[path] = text.replace(old, new, 1)
+        self._touched(path)
         if path in self.created:
             self.edits = [e for e in self.edits if e["file_path"] != path] + [
                 {"operation_type": "create", "file_path": path, "new_content": self.files[path]}]
@@ -288,11 +342,87 @@ class PatchAgent:
             return "error: create_file needs path and <content>..</content>"
         if self._text(path) is not None:
             return f"error: {path} already exists; use edit"
+        refused = self._reproduction_gate(path)
+        if refused:
+            return refused
         self.files[path] = content if content.endswith("\n") else content + "\n"
+        self._touched(path)
         self.created.add(path)
         self.edits.append({"operation_type": "create", "file_path": path, "new_content": self.files[path]})
         self.version += 1
         return f"created {path} ({len(self.files[path].splitlines())} lines). Run check when your changes are complete."
+
+    # ---- test-first workflow
+
+    @staticmethod
+    def _kind(path: str) -> str:
+        """test | document | source"""
+        from . import gradle_runner
+        if gradle_runner.is_unit_test_path(path):
+            return "test"
+        if path.lower().endswith((".md", ".txt", ".rst")):
+            return "document"
+        return "source"
+
+    def _touched(self, path: str) -> None:
+        kind = self._kind(path)
+        if kind != "document":
+            self.code_version += 1
+        if kind == "source":
+            self.fix_edits = True
+
+    def _reproduction_gate(self, path: str) -> str:
+        if self.tester is None or self.reproduced or self._kind(path) != "source":
+            return ""
+        return ("error: show the bug first. Write a unit test (under src/test) that calls the code that already exists "
+                "with the input from the report and fails on the unchanged code, then run test. Change source only after "
+                "that. If a unit test cannot show this bug (device, microphone, screen), call no_unit_test with the reason.")
+
+    def _test_paths(self) -> list[str]:
+        return sorted(p for p in self.files if self._kind(p) == "test")
+
+    def tool_test(self, attrs: dict, body: str) -> str:
+        if self.tester is None:
+            return "this project has no unit-test runner here; use check instead"
+        paths = self._test_paths()
+        if not paths:
+            return "you have not written a unit test yet: create one under src/test that shows the bug"
+        result = self.tester(dict(self.files), paths)
+        status = result.get("status")
+        self.test_status = status or ""
+        if status == "unknown":
+            return "the tests could not be run here (" + str(result.get("detail", ""))[:300] + ")"
+        if status == "broken":
+            return ("the test did not build or run: " + str(result.get("detail", ""))[:600]
+                    + "\nA test must compile against the code as it is. Fix the test.")
+        failures = ", ".join(result.get("failures", []))
+        if not self.fix_edits:                       # on the unchanged code
+            if status == "failed":
+                self.reproduced = "reproduced"
+                self.tested_version = -1
+                return (f"the test fails on the unchanged code ({failures}). That shows the bug. Now change the source so "
+                        "it passes, then run test again.")
+            if self.reproduced == "reproduced":
+                self.reproduced = ""
+                return ("the test now passes on the unchanged code: it no longer shows the bug. Make it fail again, or "
+                        "call no_unit_test if it cannot.")
+            return ("the test passes on the unchanged code, so it does not show the bug. Use the input from the report, "
+                    "through the code that already exists, or call no_unit_test if a unit test cannot show this bug.")
+        if status == "failed":
+            return f"still failing with your change: {failures}. The fix does not make the test pass yet."
+        self.tested_version = self.code_version
+        return "the test passes with your change. Run check, then done."
+
+    def tool_no_unit_test(self, attrs: dict, body: str) -> str:
+        reason = body.strip()
+        if self.tester is None:
+            return "not needed here; carry on"
+        if len(reason) < 10:
+            return "error: say why a unit test cannot show this bug"
+        if self.reproduced == "reproduced":
+            return "you have already shown the bug with a test; make it pass instead"
+        self.reproduced, self.waiver = "waived", reason[:300]
+        return "noted. You may change source now; the fix will be reported as not reproduced by a test."
 
     def tool_check(self, attrs: dict, body: str) -> str:
         if not self.edits:
@@ -312,11 +442,19 @@ class PatchAgent:
             return "error: you have made no changes; make them, or give_up"
         if self.checked_version != self.version:
             return "error: run check on your latest changes first"
+        if self.tester is not None and self.reproduced != "waived":
+            if self.reproduced != "reproduced" or not self.fix_edits:
+                return "error: you have not shown the bug with a failing test and then fixed the source. Write the test and run test, or call no_unit_test."
+            if self.tested_version != self.code_version:
+                return "error: run test on your latest changes: the test must pass with your fix"
         if self.changelog and self.changelog not in self.files and self.changelog_reminders < CHANGELOG_REMINDERS:
             self.changelog_reminders += 1
             return (f"error: this repository's rules require {self.changelog} to be updated with every change. "
                     f"Add an entry at the top of {self.changelog} (read_file its first lines, then edit), run check, then done.")
-        self.outcome = {"result": "patches", "summary": body.strip()[:500]}
+        summary = body.strip()[:500]
+        if self.waiver:
+            summary += f" (not reproduced by a unit test: {self.waiver})"
+        self.outcome = {"result": "patches", "summary": summary, "reproduced": self.reproduced}
         return "submitted"
 
     def tool_give_up(self, attrs: dict, body: str) -> str:
@@ -370,6 +508,11 @@ class PatchAgent:
                 break
             self._trim(messages)
             answer = self.client.chat_messages(messages, self.model)
+            for pause in (5, 20, 60):  # the cloud model drops a request now and then
+                if answer.ok:
+                    break
+                time.sleep(pause)
+                answer = self.client.chat_messages(messages, self.model)
             if not answer.ok:
                 self.outcome = {"result": "gave_up", "reason": f"the model could not be reached: {answer.error}"}
                 break
@@ -378,7 +521,14 @@ class PatchAgent:
             messages.append({"role": "assistant", "content": reply})
             call = parse_tool(reply)
             if call is None:
-                result = 'Reply with one tool call, for example <tool name="search" q="text"/>.'
+                if re.search(r"<tool\b", reply) and "</tool>" not in reply and not re.search(r"<tool\b[^>]*/>", reply):
+                    result = (
+                        "Your reply was cut off before the closing </tool>, so nothing was done. "
+                        "Replies have a length limit: send a much shorter piece. Create the file with only "
+                        "one or two tests, then add more with separate edit calls."
+                    )
+                else:
+                    result = 'Reply with one tool call, for example <tool name="search" q="text"/>.'
             else:
                 name, attrs, body = call
                 handler = getattr(self, f"tool_{name}", None)

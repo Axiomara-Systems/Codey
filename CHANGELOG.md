@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-19 (test-first agent)
+- The patch agent now works test-first on Gradle projects: source edits are refused until a unit test he wrote fails on the unchanged code (`test` tool), and `done` is refused until that test passes with his fix. `no_unit_test <reason>` is the escape hatch for bugs a JVM test cannot show (device, microphone, screen); such fixes are marked `reproduced: waived`. The agent deadline is now 3600 s.
+
+## 2026-12-19 (verification fallback)
+- Gradle verification: when the fix's own tests cannot be built on the original code (they use a class the fix introduces), the verdict is no longer stuck at `unproven`. Codey writes a test of the code the fix modified and judges by that (`_prove_with_authored_test`). Found on a real report where the agent's new helper class and its test left the baseline unable to compile.
+
 ## 2026-12-19 (step budget, episodic memory)
 - The patch agent gets reminders as its step budget runs down, so one that only reads is told to edit or hand back its findings. After every attempt it writes lessons for its future self, stored in `data/episodes.db` (`cody.episodes`) with the outcome and, later, the verification verdict; similar earlier episodes are shown at the start of the next attempt on the same repository. See `docs/PATCH_AGENT.md`.
 

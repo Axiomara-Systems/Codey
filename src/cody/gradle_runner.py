@@ -426,11 +426,48 @@ def verify_fix_gradle(source_workspace: Path, fixed_workspace: Path, patches: li
     if _git(fixed_workspace, "rev-parse", "HEAD", check=False) != fix_commit:
         return judge(baseline, SuiteRun("gradle", False, None, summary="the fixed clone could not be restored after the baseline run"), files, covered)
     baseline, after = _drop_flaky(baseline, after, flaky)
+    if not baseline.ran and after.ran and authored is None:
+        # The fix's own tests need code the fix adds, so they cannot even compile on the original.  They show nothing
+        # about the bug; try a test of the code that already existed instead.
+        modified = [p["file_path"] for p in patches if p.get("operation_type") == "modify"]
+        proven = _prove_with_authored_test(fixed_workspace, modified, mods, bug or {}, env, timeout_seconds, author,
+                                           base, branch, files, baseline.summary)
+        if proven is not None:
+            return proven
     verdict = finish(judge(baseline, after, files, covered))
     if flaky:
         verdict["flaky_tests"] = sorted(flaky)
         verdict["reason"] += f" {len(flaky)} test(s) passed in some runs and failed in others and were ignored as flaky."
         verdict["error"] = None if verdict["ok"] else verdict["reason"]
+    return verdict
+
+
+def _prove_with_authored_test(fixed: Path, modified: list[str], mods, bug: dict, env: dict | None, timeout_seconds: int,
+                              author, base: str, branch: str, files: list[str], why: str) -> dict | None:
+    """Judge the fix by a test Codey writes against the code the fix modified.  None when no such test can be written."""
+    from .fix_verification import judge
+
+    authored = _author_regression_test(fixed, modified, mods, bug, env, timeout_seconds, author)
+    if not authored["ok"]:
+        return None
+    selection = {authored["module"]: {authored["class"]}}
+    after, after_flaky = combine(run_repeated(fixed, selection, mods, env=env, timeout_seconds=timeout_seconds,
+                                              first=authored["after"]))
+    fix_commit = _git(fixed, "rev-parse", "HEAD")
+    try:
+        _git(fixed, "checkout", "-q", "--detach", base)
+        _git(fixed, "checkout", fix_commit, "--", authored["path"])
+        baseline, baseline_flaky = combine(run_repeated(fixed, selection, mods, env=env, timeout_seconds=timeout_seconds))
+    finally:
+        _git(fixed, "checkout", "-q", "-f", branch if branch != "HEAD" else fix_commit, check=False)
+    if _git(fixed, "rev-parse", "HEAD", check=False) != fix_commit:
+        return None
+    baseline, after = _drop_flaky(baseline, after, baseline_flaky | after_flaky)
+    sources = [f for f in modified if not is_unit_test_path(f)]
+    verdict = _with_authored(judge(baseline, after, files + [authored["path"]], sources), authored)
+    verdict["reason"] = ("The tests that came with the fix could not run on the original code (" + why[:200]
+                         + "), so Codey judged the fix with a test of the existing code instead. " + verdict["reason"])
+    verdict["error"] = None if verdict["ok"] else verdict["reason"]
     return verdict
 
 
