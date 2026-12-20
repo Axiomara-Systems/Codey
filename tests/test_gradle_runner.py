@@ -18,6 +18,11 @@ case "$*" in *compile*)
   fi
   exit 0;;
 esac
+case "$*" in *--tests*)
+  if grep -rq NEWCLASS "$(dirname "$0")/app/src/test" && ! grep -rq "class NEWCLASS" "$(dirname "$0")/app/src/main"; then
+    echo "Execution failed for task ':app:compileDebugUnitTestKotlin'." >&2; exit 1
+  fi;;
+esac
 case "$*" in *OtherFixRegressionTest*)
   if grep -q "old" "$(dirname "$0")/app/src/main/java/com/x/Other.kt"; then
     echo '<testsuite><testcase classname="com.x.OtherFixRegressionTest" name="pins"><failure/></testcase></testsuite>' > "$out/TEST-com.x.OtherFixRegressionTest.xml"; exit 1
@@ -268,3 +273,23 @@ def test_a_test_that_fails_after_the_fix_in_only_some_runs_is_not_a_regression(p
     scripted_runs(monkeypatch, [["C"], [], [], []])
     result = gr.verify_fix_gradle(source, fixed, PATCHES)
     assert result["new_failures"] == [] and result["flaky_tests"] == ["C"]
+
+
+def test_a_fix_whose_own_tests_cannot_run_on_the_original_is_judged_by_a_test_of_the_old_code(project):
+    source, fixed = project
+    (source / "app/src/main/java/com/x/Other.kt").write_text("package com.x\nval unrelated = old\n")
+    git(source, "add", "."); git(source, "commit", "-qm", "old behaviour")
+    git(fixed, "pull", "-q", "origin", "main")
+    (fixed / "app/src/main/java/com/x/Other.kt").write_text("package com.x\nval unrelated = new\n")
+    (fixed / "app/src/main/java/com/x/Helper.kt").write_text("package com.x\nclass NEWCLASS\n")
+    (fixed / "app/src/test/java/com/x/NewClassTest.kt").write_text("package com.x\nclass NewClassTest { fun t() { NEWCLASS(); add(1, 1) } }\n")
+    git(fixed, "add", "."); git(fixed, "commit", "-qm", "fix and new class")
+    patches = [{"file_path": "app/src/main/java/com/x/Other.kt", "operation_type": "modify"},
+               {"file_path": "app/src/main/java/com/x/Helper.kt", "operation_type": "create"},
+               {"file_path": "app/src/test/java/com/x/NewClassTest.kt", "operation_type": "create"}]
+    # the tests that came with the fix reach it through the helper's name; without the fix they cannot compile
+    result = gr.verify_fix_gradle(source, fixed, patches, bug={"title": "t"}, author=regression_test_author(fixed))
+    assert result["verdict"] == "verified" and result["ok"], result
+    assert "could not run on the original code" in result["reason"]
+    assert result["authored_test"].endswith("OtherFixRegressionTest.kt")
+    assert git(fixed, "status", "--porcelain") == "" and git(fixed, "rev-parse", "--abbrev-ref", "HEAD") == "fix/1"

@@ -15,3 +15,4 @@ if str(SRC_PATH) not in sys.path:
 _TEST_ROOT = tempfile.mkdtemp(prefix="codey-tests-")
 os.environ.setdefault("CODEY_SOURCES_DIR", _TEST_ROOT)
 os.environ.setdefault("CODEY_WORKSPACES_DIR", os.path.join(_TEST_ROOT, "tasks"))
+os.environ.setdefault("CODEY_EPISODES_PATH", os.path.join(_TEST_ROOT, "episodes.db"))

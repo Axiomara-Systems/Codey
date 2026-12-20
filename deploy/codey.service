@@ -1,0 +1,18 @@
+# Install (needs root):  sudo cp deploy/codey.service /etc/systemd/system/ && sudo systemctl enable --now codey
+[Unit]
+Description=Codey coding agent API
+After=network.target ollama.service
+
+[Service]
+User=codey
+Group=codey
+WorkingDirectory=/home/codey/workspaces/Codey
+Environment=PYTHONPATH=src
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=CODY_OLLAMA_PRIMARY_TIMEOUT_SECONDS=180
+ExecStart=/home/codey/venv/bin/python -m uvicorn cody.api_ui:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

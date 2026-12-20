@@ -159,3 +159,39 @@ def test_a_repeated_reply_is_called_out(repo, tmp_path):
     agent, client = make(repo, tmp_path, "thinking", "thinking", "thinking", max_steps=3)
     agent.run("t", "d")
     assert "same reply again" in client.seen[2][-1]["content"]
+
+
+def test_paths_with_double_slashes_are_the_same_file(repo, tmp_path):
+    agent, _ = make(repo, tmp_path)
+    agent.tool_edit({"path": "app/src/main/java/x/Core.kt"}, "<old>Stub()</old><new>Real()</new>")
+    reply = agent.tool_edit({"path": "app/src/main/java//x/./Core.kt"}, "<old>other()</old><new>another()</new>")
+    assert reply.startswith("edited") and list(agent.files) == ["app/src/main/java/x/Core.kt"]
+    assert "Real()" in agent.files["app/src/main/java/x/Core.kt"] and "another()" in agent.files["app/src/main/java/x/Core.kt"]
+    assert agent._safe(".github/workflows/x.yml") == ".github/workflows/x.yml"
+    assert agent._safe("../x") is None
+
+
+def test_a_reply_cut_off_before_the_closing_tag_is_explained(repo, tmp_path):
+    cut = '<tool name="create_file" path="app/src/test/java/x/T.kt"><content>package x\n\nclass T {'
+    agent, client = make(repo, tmp_path, cut, '<tool name="give_up">stop</tool>')
+    agent.run("t", "d")
+    assert "cut off before the closing </tool>" in client.seen[1][-1]["content"]
+
+
+def test_a_dropped_model_request_is_retried(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(ag.time, "sleep", lambda s: None)
+    agent, client = make(repo, tmp_path, "x", '<tool name="give_up">stop</tool>')
+    real = client.chat_messages
+    calls = []
+
+    def flaky(messages, model):
+        calls.append(1)
+        if len(calls) == 1:
+            r = Reply("")
+            r.ok, r.error = False, "invalid_provider_response"
+            return r
+        return real(messages, model)
+
+    client.chat_messages = flaky
+    agent.run("t", "d")
+    assert len(calls) >= 2 and agent.outcome["result"] == "gave_up" and "could not be reached" not in agent.outcome["reason"]

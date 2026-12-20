@@ -29,6 +29,45 @@ is accepted anyway, since a fix is worth more than a missing note. `give_up` end
   itself. The parser tolerates bare `<done>`/`<search .../>` tags and strips `<think>` blocks.
 - Every run's transcript is saved under `<data dir>/agent-runs/`. Read these first when a fix looks wrong.
 
+### Test first
+
+For projects that can run unit tests (Gradle), the agent works test-first and the harness enforces it:
+
+1. `edit`/`create_file` on non-test source are refused until the bug has been shown. Tests under `src/test` and documents
+   are always allowed.
+2. `test` runs the unit tests the agent wrote, in the scratch clone. On the unchanged code the test must **fail** (an
+   assertion, not a build error); that is the reproduction. A test that passes on the unchanged code, or does not build,
+   is reported as such and the agent is told to fix the test. A test weakened until it passes again loses the
+   reproduction.
+3. After the fix, `test` must **pass** on the latest code. `done` is refused until it has, as well as `check` and the
+   change log entry.
+4. Escape hatch: `no_unit_test` with a reason (device, microphone, screen) allows source edits without a reproduction.
+   The submission is then marked `reproduced: waived` and its summary says no unit test showed the bug; verification
+   will usually end `unproven` or `no_regression`, which is the signal that a device check is needed.
+
+Verification afterwards re-runs the agent's own test on the original code and on the fix, which is the same before/after
+comparison, so a reproduced and fixed bug comes out `verified`. Projects without a unit-test runner skip all of this.
+
+### Step budget
+
+At 40% and 70% of the step budget with no edit, at 70% and 85% with an edit that has not been checked, and when 10 steps
+remain, the result of the step carries a short reminder ("You have not changed anything yet... make your best edit now,
+or give_up and say what you found"). An agent that only reads is pushed to commit or to hand back its findings.
+
+### Episodic memory
+
+Every attempt, whether it submits, gives up or runs out of steps, ends with one more model call: the agent writes up to
+six lines for its future self (cause, files that matter, what it tried, what blocked it, what to do first next time).
+`cody/episodes.py` stores that with the report, the files read and changed, the outcome and the step count in
+`data/episodes.db` (SQLite, full-text search; override with `CODEY_EPISODES_PATH`). If the model cannot answer, plain
+facts are stored instead. When verification later judges the patch, its verdict is added to the same episode, so
+the memory distinguishes a success (`verified`), a near miss (`no_regression`, `unproven`, or a patch not yet judged)
+and a failure (`regressed`, `error`, no patch).
+
+At the start of a new attempt the closest earlier episodes in the same repository (best three by full-text match on
+the report) are added to the prompt under "Notes from your earlier attempts on similar reports". Nothing is added when
+nothing matches. Memory errors never fail an attempt.
+
 Model calls go through `OllamaClient.chat_messages` (Ollama `/api/chat`, temperature 0.2).
 
 `CODEY_PATCH_AGENT=0` switches back to the older one-shot `PatchGeneratorLLM` (`llm_patches.py`).
@@ -46,6 +85,10 @@ For Gradle projects (`gradle_runner.py`):
 2. If no test reaches the change, run a compile check. A change that does not compile is `regressed`.
 3. Then Codey writes a regression test for the bug (`test_authoring.py`, two attempts, committed to the fix branch as
    `<Stem>FixRegressionTest`) so there is a test that fails before and passes after.
+3a. If the fix's own tests cannot run on the original code (they use a class the fix adds, so they do not compile
+   there), they show nothing about the bug. Codey then writes a test of the code the fix *modified* (the same authoring
+   step as above) and judges the fix by that: it must fail on the original and pass on the fix. If no such test can be
+   written the verdict stays `unproven`, with the reason.
 4. Each side (before, after) runs `CODEY_VERIFY_RUNS` times (default 2). A test counts as failing only if it failed in
    every run. Tests that passed some runs and failed others are reported as `flaky_tests` and excluded from the
    verdict, so a flaky suite cannot produce a false `verified`.

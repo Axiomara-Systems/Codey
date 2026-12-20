@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-19 (test-first agent)
+- The patch agent now works test-first on Gradle projects: source edits are refused until a unit test he wrote fails on the unchanged code (`test` tool), and `done` is refused until that test passes with his fix. `no_unit_test <reason>` is the escape hatch for bugs a JVM test cannot show (device, microphone, screen); such fixes are marked `reproduced: waived`. The agent deadline is now 3600 s.
+
+## 2026-12-19 (verification fallback)
+- Gradle verification: when the fix's own tests cannot be built on the original code (they use a class the fix introduces), the verdict is no longer stuck at `unproven`. Codey writes a test of the code the fix modified and judges by that (`_prove_with_authored_test`). Found on a real report where the agent's new helper class and its test left the baseline unable to compile.
+
+## 2026-12-19 (step budget, episodic memory)
+- The patch agent gets reminders as its step budget runs down, so one that only reads is told to edit or hand back its findings. After every attempt it writes lessons for its future self, stored in `data/episodes.db` (`cody.episodes`) with the outcome and, later, the verification verdict; similar earlier episodes are shown at the start of the next attempt on the same repository. See `docs/PATCH_AGENT.md`.
+
 ## 2026-12-18 (project rules)
 - The patch agent now sees the repository's own rules: `AGENTS.md`/`CLAUDE.md` in full (capped) plus a list of the project's Markdown documents with required reading marked. Previously Codey read no project documentation. `cody/project_docs.py`.
 - `done` is refused until the agent has updated the change log that the project's rules name (`required_changelog`), up to three times, then accepted.
@@ -31,6 +40,10 @@
 - Fix verification now judges the fix instead of trusting one command: `command_type: "fix"` runs the project's tests in the untouched source workspace and in the fixed clone and compares them test by test (`src/cody/fix_verification.py`). Verdicts: `verified` (a test that failed before passes now, nothing new fails), `no_regression`, `unproven`, `regressed`, `error`. Only `verified` completes the task; the others leave it `verification_failed` with the verdict as the reason. Only pytest projects can be run; Gradle and npm projects get an `error` verdict that says so. Explicit commands still work as before.
 - Codey has a background loop (`src/cody/loop.py`, off unless `CODEY_LOOP_ENABLED=true`, status at `GET /loop/status`): verifies tasks left in `verifying`, records stalled tasks once, and reports old isolated workspaces. It starts no new work and deletes nothing.
 
+## Unreleased
+
+### Added
+- Documented the optional MCP client (`docs/MCP_CLIENT.md`): configure any MCP servers, deny-by-default tool lists, tokens from environment variables, and a note on adapting servers that do not speak the full protocol. The client stays isolated from the rest of Codey.
 
 ## [0.2.0] - 2026-02-26
 
