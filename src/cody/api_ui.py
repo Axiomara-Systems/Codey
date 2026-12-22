@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import logging
+import os
 import textwrap
 
 from . import config, llm, sandbox, status, tasks, ui_helpers, workspaces
@@ -175,6 +176,9 @@ def render_chat_page() -> str:
 
 if FastAPI:
     app = FastAPI(title="Cody API UI")
+    from . import api_auth
+
+    api_auth.install(app)
 
     @app.on_event("startup")
     async def _start_loop() -> None:
@@ -1186,7 +1190,7 @@ def main() -> None:
         print("uvicorn not installed. Install uvicorn and rerun.")
         return
 
-    uvicorn.run("cody.api_ui:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run("cody.api_ui:app", host=os.environ.get("CODEY_HOST", "127.0.0.1"), port=8000, reload=False)
 
 
 if __name__ == "__main__":
